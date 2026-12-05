@@ -385,7 +385,7 @@ to as a block list, and marking the lists it no longer serves
 |---|---|---|
 | `reads` | `"public"` | Who may call the read queries: `public`, `api_key` or `disabled` ([api.md](api.md)). |
 | `cors` | `true` | Send `Access-Control-Allow-Origin: *` on read queries. |
-| `public_ui` | `false` | Serve the public site at `/`. Requires `reads = "public"`. |
+| `public_ui` | `false` | Serve the public site at `/`. Requires `reads = "public"`. Off, with the admin UI on, `/` is the account holders' sign-in, where each sees only their own pages ([web-ui.md](web-ui.md#own-pages-only)). |
 | `admin_ui` | `true` | Serve the admin UI under `/admin`, with its sign-in at `/enter`. Read at start only. |
 | `admin_did` | unset | The DID of the one account that may sign in to the admin UI. Never required: without it the instance runs and nobody can sign in. A malformed value fails the load. |
 
@@ -394,7 +394,7 @@ The two UI switches combine freely:
 | | `admin_ui = true` | `admin_ui = false` |
 |---|---|---|
 | **`public_ui = true`** | Public site at `/`, admin UI at `/admin`. | Public site at `/`; administration by admin token and configuration file. |
-| **`public_ui = false`** | Admin UI at `/admin`; `/` redirects there. | API only; `/` is a short text page. |
+| **`public_ui = false`** | Admin UI at `/admin`; `/` is the account holders' sign-in, where each sees only their own pages ([web-ui.md](web-ui.md#own-pages-only)). Each sign-in makes this instance contact the hosts the visitor's handle or DID document names. On a hostname that is not a domain name, `/` redirects to `/admin` instead. | API only; `/` is a short text page. |
 
 Every admin page needs a session, in every combination. See
 [web-ui.md](web-ui.md).

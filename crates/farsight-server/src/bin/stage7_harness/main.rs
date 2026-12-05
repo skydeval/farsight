@@ -1498,12 +1498,10 @@ async fn check_gates(c: &mut Checks, ctx: &Ctx) -> Result<(), String> {
     }
     let enter = http.get(&format!("{}/enter", s.base), &[]).await?;
     c.check(
-        "the admin UI alone (public UI off): / is a 303 to /admin, no-store; there is no anonymous dashboard, fragment or lookup — every admin page redirects (303) to /enter; the sign-in page's header has no \"Dashboard\" or \"Sign in\" link",
-        root.status == 303
-            && root.header("location").as_deref() == Some("/admin")
-            && root
-                .header("cache-control")
-                .is_some_and(|v| v.contains("no-store"))
+        "the admin UI alone (public UI off): / is the account holders' sign-in (own pages only), no-store, private; there is no anonymous dashboard, fragment or lookup — every admin page redirects (303) to /enter; the sign-in page's header has no \"Dashboard\" or \"Sign in\" link",
+        root.status == 200
+            && root.text.contains("<div class=\"card privacy\">")
+            && root.header("cache-control").as_deref() == Some("no-store, private")
             && open.is_empty()
             && enter.status == 200
             && !enter.text.contains("<nav")
@@ -1550,7 +1548,8 @@ async fn check_gates(c: &mut Checks, ctx: &Ctx) -> Result<(), String> {
         ] {
             // With the public UI on, the account holders' sign-in exists
             // (`public_ui.self_optout`, on by default), and it needs the
-            // client metadata: checked below.
+            // client metadata: checked below. With neither UI the
+            // instance is API only, and there is no sign-in at all.
             if public_ui && p.starts_with("/.well-known/") {
                 public_meta = Some(
                     http.get(&format!("{}{p}", s.base), &[("host", host)])
@@ -1599,7 +1598,7 @@ async fn check_gates(c: &mut Checks, ctx: &Ctx) -> Result<(), String> {
         ctx.retire(s);
     }
     c.check(
-        "admin_ui = false: every admin page, /admin/card, /enter (GET and POST), /enter/callback and logout are the bare 404, with or without the public UI; the client metadata too, without the public UI",
+        "admin_ui = false: every admin page, /admin/card, /enter (GET and POST), /enter/callback and logout are the bare 404, with or without the public UI; the client metadata too, without the public UI (API only: no sign-in of any kind)",
         disabled.is_empty(),
         disabled.join("; "),
     );
@@ -2910,6 +2909,266 @@ async fn check_privacy(c: &mut Checks, ctx: &Ctx) -> Result<(), String> {
     Ok(())
 }
 
+// ------------------------------------------------- 16. own pages only
+
+/// The holder's own list.
+const OWN_LIST: &str = "3ownlistaaaa2";
+/// Another account's list naming the holder.
+const OTHER_LIST: &str = "3otherlistaa2";
+
+/// Rows for the holder's page: a block on the holder by OTHER, OTHER's
+/// list naming the holder and the holder's own list naming the holder,
+/// each listblocked by OTHER, and verified handles for both accounts so
+/// that no row waits for a handle check.
+async fn seed_selfview(ctx: &Ctx) -> Result<(), String> {
+    let q = |sql: &'static str| async move {
+        sqlx::query(sql)
+            .execute(&ctx.pool)
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("{e}: {sql}"))
+    };
+    q("INSERT INTO actors (did) VALUES ('did:plc:holderaaaaaaaaaaaaaaaaaa'), ('did:plc:someoneelseaaaaaaaaaaaaa') ON CONFLICT (did) DO NOTHING").await?;
+    q("INSERT INTO handle_cache (did, handle, resolved_at) VALUES ('did:plc:holderaaaaaaaaaaaaaaaaaa', 'holder.test', now()), ('did:plc:someoneelseaaaaaaaaaaaaa', 'other.test', now()) ON CONFLICT (did) DO UPDATE SET handle = EXCLUDED.handle, resolved_at = now()").await?;
+    q("INSERT INTO blocks (author_id, rkey, subject_id, created_at, rev, first_seen, last_seen)
+       SELECT o.id, '3blockaaaaaa2', h.id, now(), 1, now(), now()
+         FROM actors o, actors h
+        WHERE o.did = 'did:plc:someoneelseaaaaaaaaaaaaa' AND h.did = 'did:plc:holderaaaaaaaaaaaaaaaaaa'
+       ON CONFLICT DO NOTHING").await?;
+    q("INSERT INTO lists (owner_id, rkey, record_state, purpose, name, created_at, rev, listblock_count, track_state)
+       SELECT a.id, v.rkey, 1, 1, v.name, now(), 1, 1, 2
+         FROM (VALUES ('did:plc:someoneelseaaaaaaaaaaaaa', '3otherlistaa2', 'The other list'),
+                      ('did:plc:holderaaaaaaaaaaaaaaaaaa', '3ownlistaaaa2', 'The holder list')) v(did, rkey, name)
+         JOIN actors a ON a.did = v.did
+       ON CONFLICT DO NOTHING").await?;
+    q("INSERT INTO list_items (owner_id, rkey, list_id, subject_id, created_at, rev, first_seen, last_seen)
+       SELECT l.owner_id, 'item' || l.rkey, l.id, h.id, now(), 1, now(), now()
+         FROM lists l, actors h
+        WHERE l.rkey IN ('3otherlistaa2', '3ownlistaaaa2') AND h.did = 'did:plc:holderaaaaaaaaaaaaaaaaaa'
+       ON CONFLICT DO NOTHING").await?;
+    q("INSERT INTO list_blocks (author_id, rkey, list_id, created_at, rev, first_seen, last_seen)
+       SELECT o.id, 'lb' || l.rkey, l.id, now(), 1, now(), now()
+         FROM lists l, actors o
+        WHERE l.rkey IN ('3otherlistaa2', '3ownlistaaaa2') AND o.did = 'did:plc:someoneelseaaaaaaaaaaaaa'
+       ON CONFLICT DO NOTHING").await?;
+    Ok(())
+}
+
+async fn check_selfview(c: &mut Checks, ctx: &Ctx) -> Result<(), String> {
+    c.section("16. own pages only: the public UI off");
+    seed_selfview(ctx).await?;
+    let s = Srv::with_config(
+        "selfview",
+        &ctx.config(HOSTNAME, &format!("admin_ui = true\nadmin_did = \"{D1}\"")),
+        &[],
+    )
+    .await?;
+    ctx.standin.client_metadata_at(&s.base, HOSTNAME);
+    ctx.standin.reset();
+    ctx.standin.take_events();
+    let home = ctx
+        .fresh()
+        .get(&format!("{}/", s.base), &[("host", HOSTNAME)])
+        .await?;
+    let anon = ctx
+        .fresh()
+        .get(&format!("{}/did/{HOLDER}", s.base), &[])
+        .await?;
+    c.check(
+        "/ is the sign-in, saying what signing in shows; no-store, private, noindex; without a session the holder's own page is the bare 404",
+        home.status == 200
+            && home.text.contains("action=\"/account\"")
+            && home.text.contains("see who blocks it on this site")
+            && home.header("cache-control").as_deref() == Some("no-store, private")
+            && home.header("x-robots-tag").as_deref() == Some("noindex, nofollow")
+            && anon.status == 404,
+        format!("{} / {}", home.short(), anon.status),
+    );
+
+    // A sign-in, end to end.
+    let http = ctx.fresh();
+    let st = ctx.privacy_start(&s, &http, HOLDER).await?;
+    let (Some(loc), Some(flow)) = (st.location.clone(), st.cookie.clone()) else {
+        return Err(format!("self-view start: {}", st.resp.short()));
+    };
+    let cb = ctx.approve(&loc).await?;
+    let done = ctx.callback(&s, &http, &cb, Some(&flow)).await?;
+    let session = set_cookie(&done, "farsight_self").unwrap_or_default();
+    ctx.secret(session.split_once('=').map_or("", |x| x.1));
+    let cookies = set_cookies(&done);
+    c.check(
+        "the callback starts a session: 303 to the account's own page, a farsight_self cookie (Path=/, HttpOnly, SameSite=Lax), the flow cookie cleared, no change grant",
+        done.status == 303
+            && done.header("location").as_deref() == Some(format!("/did/{HOLDER}").as_str())
+            && cookies.contains("farsight_self=")
+            && cookies.contains("Path=/;")
+            && cookies.contains("SameSite=Lax")
+            && cookies.contains("HttpOnly")
+            && cookies.contains("farsight_account_flow=; Path=/account")
+            && !cookies.contains("farsight_account="),
+        format!("{} {cookies}", done.short()),
+    );
+    let base = s.base.clone();
+    let with = |path: String| {
+        let session = session.clone();
+        let base = base.clone();
+        async move {
+            ctx.fresh()
+                .get(&format!("{base}{path}"), &[("cookie", session.as_str())])
+                .await
+        }
+    };
+    let own = with(format!("/did/{HOLDER}?tab=lists")).await?;
+    c.check(
+        "the holder's own page opens, no-store, private, noindex, with a Sign out button and no search form",
+        own.status == 200
+            && own.header("cache-control").as_deref() == Some("no-store, private")
+            && own.header("x-robots-tag").as_deref() == Some("noindex, nofollow")
+            && own.text.contains("action=\"/account/signout\"")
+            && !own.text.contains("action=\"/search\""),
+        own.short(),
+    );
+    c.check(
+        "on it, the other account is plain text (no link, no card), the other account's list is named without a link, and the holder's own list links to its page",
+        own.text.contains("other.test")
+            && !own.text.contains(&format!("href=\"/did/{OTHER}\""))
+            && !own.text.contains(&format!("data-card=\"/card/{OTHER}\""))
+            && own.text.contains("The other list")
+            && !own.text.contains(&format!("href=\"/list/{OTHER}/{OTHER_LIST}\""))
+            && own.text.contains(&format!("href=\"/list/{HOLDER}/{OWN_LIST}\"")),
+        support::truncate(&own.text, 300),
+    );
+    let blockers = with(format!("/did/{HOLDER}")).await?;
+    let own_list = with(format!("/list/{HOLDER}/{OWN_LIST}")).await?;
+    let own_card = with(format!("/card/{HOLDER}")).await?;
+    c.check(
+        "the blockers tab names the blocker as plain text; the holder's own list page and own card open, no-store, private",
+        blockers.status == 200
+            && blockers.text.contains("other.test")
+            && !blockers.text.contains(&format!("href=\"/did/{OTHER}\""))
+            && own_list.status == 200
+            && own_list.header("cache-control").as_deref() == Some("no-store, private")
+            && own_card.status != 404
+            && own_card.header("cache-control").as_deref() == Some("no-store, private"),
+        format!(
+            "{} / {} / {}",
+            blockers.status,
+            own_list.short(),
+            own_card.status
+        ),
+    );
+    let other = with(format!("/did/{OTHER}")).await?;
+    let other_list = with(format!("/list/{OTHER}/{OTHER_LIST}")).await?;
+    let other_card = with(format!("/card/{OTHER}")).await?;
+    let search = with(format!("/search?q={OTHER}")).await?;
+    let set = ctx
+        .fresh()
+        .post_form(
+            &format!("{}/account/set", s.base),
+            &[("host", HOSTNAME), ("cookie", session.as_str())],
+            &[("token", "x"), ("to", "hidden")],
+        )
+        .await?;
+    c.check(
+        "with the session, every other page is the bare 404: another account's page, another account's list, another account's card, search; /account/set does not exist in this mode",
+        other.status == 404
+            && other_list.status == 404
+            && other_card.status == 404
+            && search.status == 404
+            && set.status == 404,
+        format!(
+            "{} / {} / {} / {} / {}",
+            other.status, other_list.status, other_card.status, search.status, set.status
+        ),
+    );
+    let root = ctx
+        .fresh()
+        .get(
+            &format!("{}/", s.base),
+            &[("host", HOSTNAME), ("cookie", session.as_str())],
+        )
+        .await?;
+    c.check(
+        "/ with a session goes to the holder's own page",
+        root.status == 303
+            && root.header("location").as_deref() == Some(format!("/did/{HOLDER}").as_str()),
+        root.short(),
+    );
+
+    // Sign-out: refused cross-origin, then done.
+    let cross = ctx
+        .fresh()
+        .post_form(
+            &format!("{}/account/signout", s.base),
+            &[
+                ("host", HOSTNAME),
+                ("origin", "https://evil.example"),
+                ("cookie", session.as_str()),
+            ],
+            &[],
+        )
+        .await?;
+    let still = with(format!("/did/{HOLDER}")).await?;
+    let out = ctx
+        .fresh()
+        .post_form(
+            &format!("{}/account/signout", s.base),
+            &[("host", HOSTNAME), ("cookie", session.as_str())],
+            &[],
+        )
+        .await?;
+    let after = with(format!("/did/{HOLDER}")).await?;
+    c.check(
+        "a cross-origin sign-out is refused (403) and the session stays; a same-origin one ends it (303 to /, the cookie cleared) and the page is 404 again",
+        cross.status == 403
+            && still.status == 200
+            && out.status == 303
+            && set_cookies(&out).contains("farsight_self=; Path=/;")
+            && after.status == 404,
+        format!(
+            "{} / {} / {} / {}",
+            cross.status, still.status, out.status, after.status
+        ),
+    );
+
+    // A restart ends every session.
+    let again = {
+        let http = ctx.fresh();
+        let st = ctx.privacy_start(&s, &http, HOLDER).await?;
+        let (Some(loc), Some(flow)) = (st.location, st.cookie) else {
+            return Err(format!("self-view start: {}", st.resp.short()));
+        };
+        let cb = ctx.approve(&loc).await?;
+        let r = ctx.callback(&s, &http, &cb, Some(&flow)).await?;
+        set_cookie(&r, "farsight_self").unwrap_or_default()
+    };
+    ctx.secret(again.split_once('=').map_or("", |x| x.1));
+    let dir = s.dir.clone();
+    let mut s = s;
+    s.stop();
+    let s2 = Srv::launch(&dir, &[]).await?;
+    let gone = ctx
+        .fresh()
+        .get(
+            &format!("{}/did/{HOLDER}", s2.base),
+            &[("cookie", again.as_str())],
+        )
+        .await?;
+    c.check(
+        "a restart ends every session: the cookie of one started before it opens nothing",
+        !again.is_empty() && gone.status == 404,
+        format!("{}", gone.status),
+    );
+    let log = s2.log();
+    c.check(
+        "the log names no account that signed in: no DID or handle of the holder",
+        !log.contains(HOLDER) && !log.contains("holder.test"),
+        "",
+    );
+    ctx.retire(s2);
+    Ok(())
+}
+
 // ----------------------------------------------------------- 14. browser
 
 async fn check_browser(c: &mut Checks, ctx: &Ctx, cfg: &str) -> Result<(), String> {
@@ -3039,6 +3298,7 @@ async fn run(c: &mut Checks, pg: &Pg, browser: bool) -> Result<(), String> {
     check_rates(c, &ctx, &cfg_a).await?;
     check_unconfigured(c, &ctx).await?;
     check_privacy(c, &ctx).await?;
+    check_selfview(c, &ctx).await?;
     if browser {
         check_browser(c, &ctx, &cfg_a).await?;
     }

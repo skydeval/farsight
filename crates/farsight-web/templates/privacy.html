@@ -2,7 +2,8 @@
 {% block content %}
 <div class="card privacy">
 <h1>Sign in</h1>
-{% if let Some(e) = error %}<p class="privacy-error" role="alert">{{ e }}</p>{% endif %}
+{% if own_pages %}<p>Sign in with your account to see who blocks it on this site: who blocks you directly, which lists you are on, and who blocks you through each of them. You see your own account and the lists you own, and no one else's.</p>
+{% endif %}{% if let Some(e) = error %}<p class="privacy-error" role="alert">{{ e }}</p>{% endif %}
 {% if form %}<form class="privacy-form" method="post" action="/account">
 <label for="account">Your handle or DID</label>
 <input type="text" id="account" name="account" value="{{ typed }}" maxlength="512" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="alice.example.com or did:plc:…" required>

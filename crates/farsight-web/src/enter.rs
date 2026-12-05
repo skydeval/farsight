@@ -542,13 +542,16 @@ pub async fn callback(
 /// Whether the client metadata document exists under `cfg`: while either
 /// flow can run.
 fn metadata_served(cfg: &LoadedConfig) -> bool {
-    cfg.admin_auth() != AdminAuth::Disabled || crate::privacy::optout_live(&cfg.config)
+    cfg.admin_auth() != AdminAuth::Disabled
+        || crate::privacy::optout_live(&cfg.config)
+        || crate::selfview::live(&cfg.config)
 }
 
 /// `GET /.well-known/atproto-oauth-client-metadata`: the hosted client's
 /// metadata, served only on the hostname it describes, while the admin UI
 /// is enabled or the account holders' sign-in can run
-/// ([`crate::privacy::optout_live`]); 404 otherwise, or when the hostname
+/// ([`crate::privacy::optout_live`], [`crate::selfview::live`]); 404
+/// otherwise, or when the hostname
 /// cannot be a hosted client. The document is the same in every one of
 /// those configurations.
 pub async fn client_metadata(State(st): State<Arc<WebState>>, headers: HeaderMap) -> Response {

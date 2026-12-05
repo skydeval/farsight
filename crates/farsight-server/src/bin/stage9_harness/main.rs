@@ -677,8 +677,11 @@ async fn check_admin_only(c: &mut Checks, s: &Srv, cookie: &str, w: &World) -> R
     c.section("1c. public UI off, admin UI on, reads = api_key");
     let root = s.get("/").await?;
     c.check(
-        "/ redirects to /admin: 303, no-store (not a permanent redirect: the public UI can be turned on)",
-        root.status == 303 && loc(&root) == "/admin" && cc(&root).contains("no-store"),
+        "/ is the account holders' sign-in (own pages only): 200, the sign-in page, no-store, private, no admin link",
+        root.status == 200
+            && root.text.contains("<div class=\"card privacy\">")
+            && cc(&root) == "no-store, private"
+            && !root.text.contains("/admin"),
         brief(&root),
     );
     let did = format!("/did/{}", w.subject);

@@ -7,6 +7,29 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 Before 1.0, a minor version may change addresses, settings or the
 database schema; each entry says so where it does.
 
+## [Unreleased]
+
+### Changed
+
+- With the public UI off, `/` is now a sign-in instead of a redirect
+  to the admin UI: anyone can sign in with their ATProto account
+  (scope `atproto` only) and see their own account's page — who blocks
+  them directly, the lists they are on and who blocks them through
+  each — and the pages of the lists they own, and nothing else. Every
+  other account on those pages is plain text, other accounts' lists
+  are named without a link, and every other public page, search
+  included, still answers 404, so nobody can browse from their own
+  page to anyone else's. There is no setting: this is what the public
+  UI being off means on an instance with the admin UI on and a
+  `server.hostname` that is a domain name. An instance with neither UI
+  stays API only, and on a hostname that is not a domain name `/`
+  still redirects to the admin UI. The session is a `SameSite=Lax`
+  cookie, held in memory only (12 hours unused, 7 days at most, ended
+  by a restart); nothing records who signed in, and a "Sign out"
+  button ends it. Every answer in this mode is `no-store, private`.
+  The API still answers whoever `access.reads` lets in. See
+  [web-ui.md](docs/design/web-ui.md#own-pages-only).
+
 ## [0.8.0] - 2026-11-21
 
 ### Added

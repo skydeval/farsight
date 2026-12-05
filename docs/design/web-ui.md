@@ -90,7 +90,7 @@ What `/` is depends on the two switches, decided per request:
 | `access.public_ui` | `access.admin_ui` | `GET /` |
 |---|---|---|
 | on | any | The public home page |
-| off | on | `303` to `/admin`, `no-store` (not permanent: turning the public UI on changes what `/` is) |
+| off | on | The account holders' sign-in, where each sees only their own pages ([own pages only](#own-pages-only)); a visitor with a session is sent to their own page. Where `server.hostname` cannot host the sign-in (an address, a single label, a port): `303` to `/admin`, `no-store` |
 | off | off | A short `text/plain` page naming Farsight, so that an API-only instance does not look broken |
 
 The two transitions between modes happen **in-process**, independent
@@ -744,11 +744,14 @@ confirmation token of the first and the session's CSRF token, within
 | `POST /account` | Starts an account holder's sign-in | `optout`, then `optout_start` |
 | `GET /account/callback` | Where the account's authorization server sends the browser back | `optout` |
 | `POST /account/set` | Stores the account holder's choice | `optout` |
+| `POST /account/signout` | Own pages only: ends the session ([below](#own-pages-only)) | — |
 | `GET /robots.txt` | Served in every normal-mode configuration | — |
 
-The four `/account` routes exist only while the public UI is on,
-`public_ui.self_optout` is on and `server.hostname` is a domain name;
-otherwise they answer like any unknown route.
+The `/account` routes exist only while the public UI is on,
+`public_ui.self_optout` is on and `server.hostname` is a domain name, or
+in [own-pages-only mode](#own-pages-only); otherwise they answer like
+any unknown route. `/account/set` is the opt-out's only, and
+`/account/signout` own pages only's.
 
 Page views are limited per client address
 (`public_ui.rate_limit_rps` / `rate_limit_burst`) and renders are
@@ -779,7 +782,9 @@ also carry `X-Robots-Tag: noindex, nofollow`; search, cards, every
 ### Rules every public handler keeps
 
 - **Off means absent.** With the toggle off, a public route answers
-  like any unknown route.
+  like any unknown route, except in [own-pages-only
+  mode](#own-pages-only), where a signed-in account holder may open
+  their own pages.
 - **No way out.** A public page links only to public pages, to the
   record viewer if one is configured, and to the account holders' own
   sign-in at `/account`. It names no admin route.
@@ -998,6 +1003,7 @@ on the caller.
 |---|---|
 | Account or list page, complete, and the withheld notice | `public, max-age=30` |
 | Every `/account` response | `no-store, private` |
+| Every page and card served in own-pages-only mode | `no-store, private` |
 | Home page, complete | `public, max-age=60` |
 | A page that held rows back, or a top list still waiting for handles | `no-store` |
 | An account or list page whose own handle could not be checked this time (no budget, or no answer within 2 seconds) | `no-store` |
@@ -1081,6 +1087,52 @@ page says so to the holder.
   link; off, flows in progress fail at their next step and stored
   opt-outs are still honoured, though a holder cannot reverse one
   until it is on again.
+
+### Own pages only
+
+With the public UI off, the website is not closed: it becomes a place
+where account holders see their own pages and nothing else. This is
+not a setting; it is what the public UI's toggle being off means, on
+an instance with the admin UI on and a `server.hostname` that is a
+domain name (the sign-in has no loopback mode). An instance with
+neither UI is API only and has no sign-in. With the public UI on, none
+of this applies. It does not depend on `public_ui.self_optout`, and it
+does not change who may call the API: with `access.reads = "public"`
+anyone can still ask the API about any account.
+
+- **Entry.** `/` serves the account holders' sign-in page (the same
+  page as `/account`), whose text says what signing in shows. A visitor
+  with a session is sent to their own page instead.
+- **The flow** is the account holders' sign-in above, with its rate
+  classes, checks and limits. The completed callback starts a
+  **session** instead of handing out a change grant, and redirects to
+  `/did/{did}`. There is no choice to make, and `/account/set` is
+  absent.
+- **The session.** The cookie `farsight_self` (`Path=/`, `HttpOnly`,
+  `SameSite=Lax`, `Secure` over HTTPS) holds a random value; the
+  session is held in memory under its SHA-256, with the DID. It ends
+  after 12 hours unused or 7 days in all, and at most 10,000 are held,
+  the oldest ended first. A restart ends every session. Nothing about a
+  session is stored or logged. `Lax` rather than `Strict` lets a link to
+  one's own page from another site arrive signed in; every request the
+  cookie rides on reads, and the one write, `POST /account/signout`, is
+  refused cross-origin.
+- **What a session opens.** The account's own page (`/did/{did}`, every
+  tab the public page has under the `[public_ui]` options), the pages
+  of the lists it owns (`/list/{did}/{rkey}`) and its own card. Every
+  other account, list, card and `/search` answers like an unknown
+  route, as does every public route without a session. On these pages
+  every other account is quiet, the way an opted-out account is shown
+  ([the display rule](#the-display-rule-for-inactive-accounts)), and a
+  list owned by another account is named in plain text without a link.
+  Nothing on the page leads to anyone else's.
+- **The withheld rule** still applies to the account itself: an
+  account in `excluded_dids` or in a hidden status gets the withheld
+  notice. Its own opt-out does not hide its pages from itself.
+- **The bar** has no search form; it keeps the guide and the theme
+  toggle and ends with a "Sign out" button.
+- **Caching.** Every response in this mode is `no-store, private` and
+  `noindex`: it depends on the session.
 
 ## Handles
 

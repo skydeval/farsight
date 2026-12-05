@@ -1064,8 +1064,21 @@ nav.public-nav .nav-sign-in:hover {
   color: var(--fg);
 }
 /* Without script the theme toggle stays hidden; the link takes its place. */
-nav.public-nav .theme-toggle[hidden] + .nav-sign-in {
+nav.public-nav .theme-toggle[hidden] + .nav-sign-in,
+nav.public-nav .theme-toggle[hidden] + .nav-sign-out {
   margin-left: auto;
+}
+/* Own pages only: "Sign out" is a form's button, shown like the link. */
+nav.public-nav .nav-sign-out {
+  margin: 0;
+}
+nav.public-nav .nav-sign-out button.nav-sign-in {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  font-size: 0.88rem;
+  cursor: pointer;
 }
 /* An account that withheld its own page, named in a row: plain text. */
 .who-quiet {
@@ -1775,6 +1788,12 @@ footer {
   color: var(--muted);
   text-decoration: none;
   font-weight: 500;
+}
+/* Own pages only: another account's list, plain text, not a link. */
+.list-plain,
+.list-plain:hover {
+  color: var(--fg-strong);
+  text-decoration: none;
 }
 .taken-down-pill {
   font-size: 0.72rem;

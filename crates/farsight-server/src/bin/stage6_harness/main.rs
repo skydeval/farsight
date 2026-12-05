@@ -953,6 +953,14 @@ async fn seed_world(h: &H) -> Result<World, String> {
 
 // ------------------------------------------------------------- 1. gates
 
+/// `/` with the public UI off: the account holders' sign-in (own pages
+/// only), not the public home.
+fn is_sign_in(r: &Resp) -> bool {
+    r.status == 200
+        && r.text.contains("<div class=\"card privacy\">")
+        && r.header("cache-control").as_deref() == Some("no-store, private")
+}
+
 async fn check_gates_off(c: &mut Checks, h: &H, w: &World) -> Result<(), String> {
     c.section("1. toggle gates");
     let unknown = h.get("/no-such-route").await?;
@@ -985,18 +993,11 @@ async fn check_gates_off(c: &mut Checks, h: &H, w: &World) -> Result<(), String>
     );
     let root = h.get("/").await?;
     c.check(
-        "public_ui = false with the admin UI on ⇒ / is a 303 to /admin, no-store",
-        root.status == 303
-            && root.header("location").as_deref() == Some("/admin")
-            && root
-                .header("cache-control")
-                .is_some_and(|v| v.contains("no-store")),
-        format!(
-            "{} → {:?}, {:?}",
-            root.status,
-            root.header("location"),
-            root.header("cache-control")
-        ),
+        "public_ui = false ⇒ / is the account holders' sign-in (own pages only), no-store, private",
+        root.status == 200
+            && root.text.contains("<div class=\"card privacy\">")
+            && root.header("cache-control").as_deref() == Some("no-store, private"),
+        format!("{}, {:?}", root.status, root.header("cache-control")),
     );
     let mut bad = Vec::new();
     for p in [
@@ -1276,7 +1277,7 @@ async fn check_enable_flow(c: &mut Checks, h: &mut H, w: &World) -> Result<(), S
     let direct = h.confirm("never-issued").await?;
     c.check(
         "a confirm POST without a pending confirmation is refused (400) and changes nothing",
-        direct.status == 400 && h.get("/").await?.status == 303,
+        direct.status == 400 && is_sign_in(&h.get("/").await?),
         banner(&direct.text),
     );
     let first = h.post_settings(&[("enabled", Some("on"))]).await?;
@@ -1304,15 +1305,15 @@ async fn check_enable_flow(c: &mut Checks, h: &mut H, w: &World) -> Result<(), S
         support::truncate(&first.text, 200),
     );
     c.check(
-        "…and writes nothing: / is still the redirect to /admin and the config still says off",
-        h.get("/").await?.status == 303 && !h.config_text()?.contains("public_ui = true"),
+        "…and writes nothing: / is still the account holders' sign-in and the config still says off",
+        is_sign_in(&h.get("/").await?) && !h.config_text()?.contains("public_ui = true"),
         "not written",
     );
     let token = token.ok_or("no confirmation token")?;
     let bogus = h.confirm(&format!("{token}x")).await?;
     c.check(
         "a confirm POST with a wrong token is refused and the public UI stays off",
-        bogus.status == 400 && h.get("/").await?.status == 303,
+        bogus.status == 400 && is_sign_in(&h.get("/").await?),
         banner(&bogus.text),
     );
     let second = h.confirm(&token).await?;
@@ -4168,8 +4169,8 @@ async fn check_off_and_raw_editor(c: &mut Checks, h: &mut H, w: &World) -> Resul
     let off = h.get(&path_did(&w.s)).await?;
     let unknown = h.get("/no-such-route").await?;
     c.check(
-        "toggled off from admin: the public pages are 404 again, like any unknown route, and / is the redirect to /admin, without restart",
-        off.status == 404 && off.text == unknown.text && h.get("/").await?.status == 303,
+        "toggled off from admin: the public pages are 404 again, like any unknown route, and / is the account holders' sign-in, without restart",
+        off.status == 404 && off.text == unknown.text && is_sign_in(&h.get("/").await?),
         off.short(),
     );
     let path = h.config_path.clone();
@@ -4192,14 +4193,17 @@ async fn check_off_and_raw_editor(c: &mut Checks, h: &mut H, w: &World) -> Resul
     let token = confirm_token(&r.text);
     c.check(
         "the raw config editor cannot turn the public UI on without the same confirmation",
-        token.is_some() && h.get("/").await?.status == 303,
+        token.is_some() && is_sign_in(&h.get("/").await?),
         support::truncate(&r.text, 120),
     );
     if let Some(t) = token {
         let done = h.confirm(&t).await?;
         c.check(
             "…and the confirmation commits the edited file",
-            done.text.contains("Saved.") && h.get("/").await?.status == 200,
+            done.text.contains("Saved.") && {
+                let home = h.get("/").await?;
+                home.status == 200 && !is_sign_in(&home)
+            },
             banner(&done.text),
         );
         h.form.insert("enabled", "on".to_owned());
@@ -4340,6 +4344,20 @@ fn check_page_rules(c: &mut Checks, h: &H) {
                 )
                 && !nav[0].contains("<form")
                 && !nav[0].contains("nav-guide")
+                && nav[0].contains("class=\"theme-toggle\"");
+            if !ok {
+                bad.push(path.clone());
+            }
+            continue;
+        }
+        // The account holders' sign-in served at / with the public UI off
+        // (own pages only): no search, since there is nothing to search.
+        if path == "/" && html.contains("<div class=\"card privacy\">") {
+            let ok = nav.len() == 1
+                && nav[0].contains(
+                    "<a class=\"brand\" href=\"/\" aria-label=\"Farsight\" title=\"Farsight\">",
+                )
+                && !nav[0].contains("action=\"/search\"")
                 && nav[0].contains("class=\"theme-toggle\"");
             if !ok {
                 bad.push(path.clone());

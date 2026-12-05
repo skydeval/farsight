@@ -21,6 +21,7 @@ pub mod privacy;
 pub mod public;
 pub mod public_settings;
 pub mod rows;
+pub mod selfview;
 pub mod setup;
 pub mod setup_token;
 

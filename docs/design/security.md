@@ -461,8 +461,10 @@ or Authenticated Origin Pulls closes that.
 Read responses do not depend on who asks, which is what makes shared
 caching safe. Public pages read no cookie and set none, and no request
 header changes their body. The account holders' sign-in under
-`/account` is the one exception on the public side: it reads and sets
-cookies, so it is never cached.
+`/account` is the exception on the public side: it reads and sets
+cookies, so it is never cached. So is every page served in
+own-pages-only mode (the public UI off), which exists only for a
+session.
 
 | Response | `Cache-Control` |
 |---|---|
@@ -473,7 +475,8 @@ cookies, so it is never cached.
 | API errors | `no-store` |
 | `/health`, `/livez` | `no-store` |
 | `/` as the public home | `public, max-age=60`; `no-store` while rows are held back |
-| `/` as the redirect to the admin UI | `no-store, private` |
+| `/` as the redirect to the admin UI (public UI off, on a hostname that cannot host a sign-in) | `no-store, private` |
+| Own pages only (public UI off): `/` as the sign-in, and every `/did/…`, `/list/…` and `/card/…` answer made for a session | `no-store, private`, with `X-Robots-Tag: noindex, nofollow` |
 | `/` as the text page of an API-only instance | `public, max-age=300` |
 | `/did/…`, `/list/…` | `public, max-age=30`, the withheld notice included; `no-store` while rows are held back for a handle check |
 | `/card/{did}` | `public, max-age=300` for a complete card: one whose every fetch answered (the account's identity, its handle's check, its profile record), whether or not the account has a handle, an avatar or a creation date to show. `no-store` when a fetch failed, timed out or was not made for want of budget, and for the `404` of an account that is unknown, withheld or opted out. An admin card is always `no-store, private`. A kept complete card may outlive an opt-out by up to its five minutes |
@@ -635,6 +638,18 @@ left, so requests are never starved by it. The handle pass
   caches, and its flows are a store of their own, so they never
   displace the admin's. No log line names an account that used it, and
   its failures are logged at debug as a fixed reason word.
+- **Own pages only** (the public UI off, the admin UI on)
+  turns that sign-in into a session: a `farsight_self` cookie (`Path=/`,
+  `HttpOnly`, `SameSite=Lax`, `Secure` over HTTPS) holding a random
+  value, kept in memory only under its SHA-256 with the DID; 12 hours
+  idle, 7 days at most, 10,000 held, all ended by a restart. A session
+  opens its own account's page, its own lists' pages and its own card,
+  and nothing else; every other account on those pages is plain text,
+  so the pages lead nowhere. `Lax` lets a link from elsewhere arrive
+  signed in; the cookie only ever rides on reads, and sign-out, the one
+  write, is refused cross-origin. Nothing records who signed in. It
+  closes the website only: the API answers whoever `access.reads` lets
+  in.
 - **Content Security Policy** on every public response:
 
   ```

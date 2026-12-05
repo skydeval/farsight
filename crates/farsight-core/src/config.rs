@@ -540,7 +540,9 @@ pub struct AccessConfig {
     /// Send `Access-Control-Allow-Origin: *` on reads.
     pub cors: bool,
     /// Serve the public UI at the root. Requires `reads = "public"`;
-    /// independent of `admin_ui`.
+    /// independent of `admin_ui`. Off, with the admin UI on, `/` is the
+    /// account holders' sign-in instead, where each sees only their own
+    /// pages (when `server.hostname` is a domain name).
     pub public_ui: bool,
     /// Serve the admin UI under `/admin`, with its sign-in at `/enter`.
     /// Applied at start only: no in-process edit may change it.

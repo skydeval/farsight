@@ -37,6 +37,10 @@
 //! image the profile uses (`avatar_cache`, the blob's CID, read again
 //! after a day). The image itself is never stored or fetched.
 //!
+//! With the public UI off, in own-pages-only mode ([`crate::selfview`]),
+//! `GET /card/{did}` answers only a signed-in account holder, only for
+//! their own account, `no-store, private`; anything else is the 404.
+//!
 //! `GET /admin/card/{did}` serves the same fragment to a signed-in admin
 //! from the admin tables ([`admin_route`]). It differs in three ways:
 //! without a valid session it is the bare 404 of an unknown path —
@@ -911,6 +915,7 @@ async fn card(
 /// `GET /card/{did}`.
 pub async fn route(
     State(st): State<Arc<WebState>>,
+    headers: HeaderMap,
     client: Option<axum::Extension<ClientIp>>,
     path: Result<Path<String>, PathRejection>,
 ) -> Response {
@@ -927,7 +932,25 @@ pub async fn route(
         )
         .await
     } else {
-        crate::common::not_found()
+        // Own pages only: the signed-in account's own card, for its
+        // page's header, and no other.
+        let own = crate::selfview::signed_in(&st.public.selfview, &loaded.config, &headers);
+        let asked = path.as_ref().ok().and_then(|p| Did::parse(&p.0).ok());
+        if own.is_some() && own == asked {
+            super::private(
+                card(
+                    &st,
+                    &loaded.config,
+                    &loaded,
+                    For::Public,
+                    client.map(|c| c.0),
+                    path,
+                )
+                .await,
+            )
+        } else {
+            crate::common::not_found()
+        }
     };
     m::observe(Page::Card, resp.status(), started.elapsed());
     resp

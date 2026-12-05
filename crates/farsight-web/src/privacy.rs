@@ -16,7 +16,14 @@
 //! one `public_optouts` row for the grant's DID, or removes it, and
 //! nothing else.
 //!
-//! The routes exist only while [`optout_live`] holds. Their responses read
+//! With the public UI off (own pages only, [`crate::selfview`]), the same
+//! sign-in starts a session instead: the
+//! callback sets the session cookie and goes to the account's own page,
+//! there is no change to make (`/account/set` is absent), and
+//! `/account/signout` ends the session. `/` serves the start page too.
+//!
+//! The routes exist only while [`optout_live`] or
+//! [`crate::selfview::live`] holds. Their responses read
 //! and set cookies, so they are `no-store, private` and never indexed;
 //! every other public response stays the same for every caller.
 //!
@@ -212,6 +219,8 @@ struct StartPage {
     typed: String,
     /// Why the last attempt did not go through.
     error: Option<&'static str>,
+    /// Own pages only: the page says what signing in shows.
+    own_pages: bool,
 }
 
 /// The page after a completed sign-in: the account, its choice, and one
@@ -307,6 +316,7 @@ fn start_page(
         hostname: cfg.server.hostname.to_ascii_lowercase(),
         typed,
         error,
+        own_pages: crate::selfview::live(cfg),
     });
     finish(
         r,
@@ -372,10 +382,11 @@ fn grant_cookie(value: Option<&str>, secure: bool) -> HeaderValue {
 type St = State<Arc<WebState>>;
 type Client = Option<axum::Extension<ClientIp>>;
 
-/// The config in force, if the routes exist under it.
+/// The config in force, if the routes exist under it: for the opt-out
+/// ([`optout_live`]) or for own pages only ([`crate::selfview::live`]).
 fn live(st: &WebState) -> Option<Arc<LoadedConfig>> {
     let cfg = st.api.config.current();
-    optout_live(&cfg.config).then_some(cfg)
+    (optout_live(&cfg.config) || crate::selfview::live(&cfg.config)).then_some(cfg)
 }
 
 /// Takes one token of `class` for `ip`; `Err` carries `Retry-After`.
@@ -460,6 +471,10 @@ pub async fn page(State(st): St, headers: HeaderMap, client: Client) -> Response
         return common::not_found();
     };
     let cfg = &loaded.config;
+    // Own pages only: a signed-in account holder goes to their own page.
+    if let Some(own) = crate::selfview::signed_in(&st.public.selfview, cfg, &headers) {
+        return crate::public::redirect(cfg, &crate::public::text::did_href(own.as_str()));
+    }
     let ip = crate::public::client_addr(client.map(|c| c.0));
     if let Err(retry) = charge(&st, cfg, Class::PublicUi, ip) {
         return retry_after(
@@ -667,6 +682,27 @@ pub async fn callback(
     if !oauth::sub_is(&sub, &did) {
         return refuse("sub_mismatch", StatusCode::FORBIDDEN);
     }
+    // Own pages only: a session for the account, and on to its page. A
+    // redirect is fine here: the session cookie is `SameSite=Lax`, which
+    // a browser keeps and sends on the top-level navigation that follows.
+    if crate::selfview::live(cfg) {
+        let value = random_id();
+        st.public
+            .selfview
+            .start(&value, did.clone(), Instant::now());
+        let mut r = crate::public::redirect(cfg, &crate::public::text::did_href(did.as_str()));
+        let h = r.headers_mut();
+        h.insert(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("same-origin"),
+        );
+        h.append(
+            header::SET_COOKIE,
+            crate::selfview::cookie(Some(&value), secure),
+        );
+        h.append(header::SET_COOKIE, flow_cookie(None, secure));
+        return r;
+    }
     let hidden = async {
         let mut conn = st.api.pool.acquire().await.ok()?;
         farsight_storage::optouts::opted_out(&mut conn, &did)
@@ -728,6 +764,10 @@ pub async fn set(
         return common::not_found();
     };
     let cfg = &loaded.config;
+    // The opt-out's change only: own pages only has none.
+    if !optout_live(cfg) {
+        return common::not_found();
+    }
     let client = client.map(|c| c.0);
     let ip = crate::public::client_addr(client);
     let secure = client.is_some_and(|c| c.https);
@@ -784,6 +824,32 @@ pub async fn set(
     );
     r.headers_mut()
         .append(header::SET_COOKIE, grant_cookie(None, secure));
+    r
+}
+
+/// `POST /account/signout`: own pages only, ends the session the request
+/// carries and clears its cookie, then goes to the sign-in. Same-origin
+/// only; the cookie is `SameSite=Lax`, so the origin check is what keeps
+/// another site from signing a visitor out.
+pub async fn signout(State(st): St, headers: HeaderMap, client: Client) -> Response {
+    let cfg = st.api.config.current();
+    if !crate::selfview::live(&cfg.config) {
+        return common::not_found();
+    }
+    if !common::same_origin(&headers) {
+        return finish(
+            common::forbidden("cross-origin request refused"),
+            StatusCode::FORBIDDEN,
+            None,
+        );
+    }
+    if let Some(value) = read_cookie(&headers, crate::selfview::COOKIE) {
+        st.public.selfview.end(&value);
+    }
+    let secure = client.is_some_and(|c| c.0.https);
+    let mut r = crate::public::redirect(&cfg.config, "/");
+    r.headers_mut()
+        .append(header::SET_COOKIE, crate::selfview::cookie(None, secure));
     r
 }
 

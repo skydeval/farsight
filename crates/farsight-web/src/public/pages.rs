@@ -364,6 +364,9 @@ struct Shown<'a> {
     quiet: HashSet<String>,
     /// Taken-down accounts are shown (the page's switch is on).
     taken_down: bool,
+    /// Own pages only: the signed-in account. Every other account on the
+    /// page is quiet, so that the page leads to no one else's.
+    own: Option<String>,
 }
 
 impl Shown<'_> {
@@ -391,13 +394,21 @@ impl Shown<'_> {
             status,
             quiet,
             taken_down,
+            own: r.own.as_ref().map(|d| d.as_str().to_owned()),
         })
     }
 
     /// Whether a row naming `did` is quiet: its holder withheld its
-    /// pages. It changes no count, order or page boundary: the row stays.
+    /// pages, or (own pages only) it is not the signed-in account. It
+    /// changes no count, order or page boundary: the row stays.
     fn quiet(&self, did: &str) -> bool {
-        self.quiet.contains(did)
+        self.quiet.contains(did) || self.own.as_deref().is_some_and(|o| o != did)
+    }
+
+    /// Own pages only: whether a list owned by `owner` is named in plain
+    /// text, without a link, because its page does not open.
+    fn plain_list(&self, owner: &str) -> bool {
+        self.own.as_deref().is_some_and(|o| o != owner)
     }
 
     /// Whether a row naming `did`, in any role, may be shown: never an
@@ -742,7 +753,7 @@ fn withheld_page(r: &Req<'_>, subject: &str, what: &'static str, path: &str) -> 
     page(
         &WithheldPage {
             // The title is the DID or at-uri alone.
-            c: chrome(cfg, subject, og, path),
+            c: r.chrome(subject, og, path),
             subject: subject.to_owned(),
             what,
         },
@@ -777,7 +788,7 @@ fn taken_down_page(
     let cfg = r.config();
     page(
         &TakenDownPage {
-            c: chrome(cfg, name.as_deref().unwrap_or(uri), OG_LIST, path),
+            c: r.chrome(name.as_deref().unwrap_or(uri), OG_LIST, path),
             uri: uri.to_owned(),
             name,
             owner_did: owner.to_string(),
@@ -1089,6 +1100,9 @@ pub struct ListRow {
     /// The list is marked taken down: its name is shown as plain text,
     /// with the mark, and not linked (its page does not open).
     pub taken_down: bool,
+    /// Own pages only: another account's list, named in plain text
+    /// without a link (its page does not open).
+    pub plain: bool,
 }
 
 #[derive(Template)]
@@ -1140,8 +1154,8 @@ pub async fn did(r: &Req<'_>, did: &Did, q: &Params) -> Result<Response, Fail> {
         return Ok(withheld_page(r, did.as_str(), "account", &base));
     }
     // The account's holder withheld its page: the same notice. Its rows
-    // on other pages stay, quieted.
-    if opted_out {
+    // on other pages stay, quieted. Own pages only: not from the holder.
+    if opted_out && r.own.is_none() {
         m::withheld(WithheldReason::SelfOptOut);
         return Ok(withheld_page(r, did.as_str(), "account", &base));
     }
@@ -1315,6 +1329,7 @@ pub async fn did(r: &Req<'_>, did: &Did, q: &Params) -> Result<Response, Fail> {
                 owner,
                 added: l.added_at.map(Stamp::of),
                 taken_down: l.taken_down,
+                plain: shown.plain_list(&l.owner_did),
             })
         })
         .collect();
@@ -1423,6 +1438,7 @@ pub async fn did(r: &Req<'_>, did: &Did, q: &Params) -> Result<Response, Fail> {
                     owner,
                     added: l.created_at.map(Stamp::of),
                     taken_down: l.taken_down,
+                    plain: shown.plain_list(&l.owner_did),
                 })
             })
             .collect();
@@ -1475,7 +1491,7 @@ pub async fn did(r: &Req<'_>, did: &Did, q: &Params) -> Result<Response, Fail> {
         find: finder.map(|f| f.text).unwrap_or_default(),
         taken_down,
         base: base.clone(),
-        c: chrome(cfg, &og_title, OG_ACCOUNT, &base),
+        c: r.chrome(&og_title, OG_ACCOUNT, &base),
         did: did.to_string(),
         handle,
         blockers,
@@ -1599,8 +1615,9 @@ pub async fn list(
         m::withheld(reason);
         return Ok(withheld_page(r, &uri, "list", &base));
     }
-    // The owner's holder withheld the pages of the lists it owns.
-    if opted_out {
+    // The owner's holder withheld the pages of the lists it owns. Own
+    // pages only: not from the holder.
+    if opted_out && r.own.is_none() {
         m::withheld(WithheldReason::SelfOptOut);
         return Ok(withheld_page(r, &uri, "list", &base));
     }
@@ -1796,7 +1813,7 @@ pub async fn list(
     let t = ListPage {
         tabs,
         active,
-        c: chrome(cfg, &og_title, OG_LIST, &base),
+        c: r.chrome(&og_title, OG_LIST, &base),
         name,
         purpose: listing["purpose"].as_str().map(purpose_words),
         owner: Who {
@@ -1806,8 +1823,9 @@ pub async fn list(
             handle,
             tag: None,
             // An owner that opted out has no list pages: the page answered
-            // the notice above.
-            quiet: opted_out,
+            // the notice above. Own pages only: the owner is the signed-in
+            // account, whose own page opens.
+            quiet: opted_out && r.own.is_none(),
         },
         state,
         capped: listing["capped"].as_bool().unwrap_or(false),

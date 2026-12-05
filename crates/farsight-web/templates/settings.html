@@ -39,10 +39,11 @@ stored: you sign in again and make the change once more.</p>
 directly and through lists. Removed records are never shown there; they are on the history pages reached from the
 DID and list lookups, after login. Every setting here applies on save, without
 a restart; a cache in front of Farsight keeps serving its copies for up to a minute.
-<a href="/" target="_blank" rel="noopener">Open the public UI in a new tab ↗</a>{% if !p.enabled %} (it answers 404 while switched off){% endif %}.</p>
+<a href="/" target="_blank" rel="noopener">Open the public UI in a new tab ↗</a>{% if !p.enabled %} (switched off, it shows the account holders' sign-in){% endif %}.</p>
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <label><input type="checkbox" name="enabled"{% if p.enabled %} checked{% endif %}> Serve the public UI (<code>access.public_ui</code>)</label>
 <div class="hint">Needs <code>access.reads = "public"</code>. Turning it on asks for confirmation on a page that lists what becomes reachable without login, and for a new sign-in if yours is more than ten minutes old.</div>
+<div class="hint">Off, the home page is a sign-in instead: anyone may sign in with their ATProto account and see their own account's page and the pages of the lists they own (who blocks them, directly and through lists), and nothing else. Every other account on those pages is plain text, and every other page answers 404. This applies to the website only: the API still answers whoever <code>access.reads</code> lets in.</div>
 
 <label for="instance_description">Description</label>
 <textarea id="instance_description" name="instance_description" maxlength="2000">{{ p.instance_description }}</textarea>

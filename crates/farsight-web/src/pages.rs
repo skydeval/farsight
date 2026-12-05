@@ -193,6 +193,7 @@ pub fn router(state: Arc<WebState>) -> Router {
             get(crate::privacy::callback),
         )
         .route("/account/set", post(crate::privacy::set))
+        .route("/account/signout", post(crate::privacy::signout))
         .route(
             crate::oauth::METADATA_PATH,
             get(crate::enter::client_metadata),

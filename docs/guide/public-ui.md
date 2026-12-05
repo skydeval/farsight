@@ -26,8 +26,9 @@ the same guide behind a button of that name in the bar.
 With `show_top_blockers` or `show_top_blocked` on, the home page also
 has top lists: see "Top lists" below.
 
-With the public UI off, `/` redirects to `/admin`, or, on an instance
-with neither interface, shows a few lines of text.
+With the public UI off, `/` is a sign-in where account holders see
+their own pages and nothing else: see "Own pages only" below. On an
+instance with neither interface it shows a few lines of text.
 
 ## What it shows, and what it never shows
 
@@ -153,6 +154,32 @@ by a 10-second deadline, and do not draw on the handle or card
 budgets. Set `self_optout = false` to remove the page and the link;
 opt-outs already stored are still honoured, but nobody can reverse
 one until it is on again.
+
+## Own pages only
+
+With the public UI switched off, the site does not close: it lets
+people see who blocks them, and nothing more. There is no setting for
+this; it is what "off" means on an instance with the admin UI on and a
+hostname that is a domain name. Then:
+
+- `/` is a sign-in page. Anyone can sign in with their own ATProto
+  account, the same way as above (scope `atproto` only).
+- After signing in they see their own account's page: who blocks them
+  directly, which lists they are on, and who blocks them through each
+  list, with the counts. They can also open the pages of lists they
+  own. Every other account on those pages is plain text, other
+  people's lists are named without a link, and every other page,
+  search included, answers 404. Nobody can browse from their page to
+  anyone else's.
+- The session lasts 12 hours unused and 7 days at most, is held in
+  memory only (a restart signs everyone out), and nothing records who
+  signed in. A **Sign out** button ends it.
+- The same contact with the visitor's own servers, rate classes and
+  deadlines apply as above.
+
+This is the website only. With `access.reads = "public"` the API
+still answers anyone about any account; set `reads = "api_key"` if
+that should change too, and give keys to the clients that need them.
 
 ## What visitors' browsers and Farsight fetch from others
 
@@ -307,7 +334,7 @@ Every `[public_ui]` key applies on save, without a restart:
 
 ```toml
 [access]
-public_ui = false                 # the toggle
+public_ui = false                 # the toggle; off: sign-in at /, own pages only
 
 [public_ui]
 instance_description = ""         # plain text on the home page

@@ -9,7 +9,14 @@
 //!
 //! - **Off means absent.** With the toggle off, a public route answers
 //!   like any unknown route. (`/` is shared: it then leads to the admin
-//!   UI, or is a few lines of text.)
+//!   UI, or is a few lines of text.) The one exception is own pages only
+//!   ([`crate::selfview`]), which is what an instance with the admin UI
+//!   on and a hostname that is a domain name gets with the toggle off:
+//!   `/` is the account
+//!   holders' sign-in, and a signed-in holder may open their own
+//!   account's page, the pages of the lists they own and their own card.
+//!   Every other account on those pages is quiet and every other list is
+//!   plain text, so nothing there leads anywhere else.
 //! - **No way out.** A public page links only to public pages, to the
 //!   record viewer when the operator configures one, and to the account
 //!   holders' own sign-in at `/account` ([`crate::privacy`]). It names no
@@ -19,7 +26,8 @@
 //!   read or set, and no request header changes the body. That is what
 //!   makes `Cache-Control: public` safe (see `docs/design/security.md`).
 //!   The `/account*` responses are the exception: they read and set
-//!   cookies, and are `no-store, private`.
+//!   cookies, and are `no-store, private`. So is every page served in
+//!   own-pages-only mode, which exists only for a session.
 //! - **One withheld rule, two tiers.** An account that is hidden (see
 //!   `docs/design/storage.md`) or in `public_ui.excluded_dids` has no
 //!   page, appears in no row and has no card. An account whose holder
@@ -430,6 +438,8 @@ pub struct PublicState {
     /// The account holders' sign-in: its flows, change grants and the
     /// dashboard's count.
     pub privacy: crate::privacy::PrivacyState,
+    /// Own-pages-only sessions ([`crate::selfview`]).
+    pub selfview: crate::selfview::Sessions,
 }
 
 impl PublicState {
@@ -527,6 +537,12 @@ pub struct Chrome {
     /// ([`crate::privacy::optout_live`]). A function of the config alone:
     /// the bar is the same for every visitor.
     pub sign_in: bool,
+    /// Own pages only ([`crate::selfview::live`]): the bar has no search
+    /// form.
+    pub self_view: bool,
+    /// A page made for a signed-in account holder (own pages only): the
+    /// bar has the "Sign out" button.
+    pub signed_in: bool,
 }
 
 /// Builds the layout data of a page at `path` (no query string).
@@ -534,6 +550,8 @@ pub fn chrome(cfg: &Config, og_title: &str, og_text: &'static str, path: &str) -
     let host = &cfg.server.hostname;
     Chrome {
         sign_in: crate::privacy::optout_live(cfg),
+        self_view: crate::selfview::live(cfg),
+        signed_in: false,
         theme: cfg.public_ui.dark_mode_default.as_str(),
         og: OpenGraph {
             title: og_title.to_owned(),
@@ -775,6 +793,22 @@ pub fn redirect(cfg: &Config, to: &str) -> Response {
     finish(r, cfg, Cache::NoStore, false)
 }
 
+/// Makes a response for one signed-in account holder (own pages only)
+/// `no-store, private` and never indexed, whatever the page chose: it
+/// depends on the session cookie.
+pub fn private(mut r: Response) -> Response {
+    let h = r.headers_mut();
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(crate::common::NO_STORE),
+    );
+    h.insert(
+        "x-robots-tag",
+        HeaderValue::from_static("noindex, nofollow"),
+    );
+    r
+}
+
 // ---------------------------------------------------------------------------
 // Gates
 
@@ -786,6 +820,9 @@ pub struct Req<'a> {
     pub cfg: Arc<LoadedConfig>,
     /// The client address the request was limited by.
     pub addr: IpAddr,
+    /// Own pages only: the signed-in account, the only one whose pages
+    /// this request may open. `None` while the public UI is on.
+    pub own: Option<Did>,
 }
 
 /// The address a request is limited by; the unspecified address when the
@@ -795,23 +832,32 @@ pub(crate) fn client_addr(client: Option<ClientIp>) -> IpAddr {
 }
 
 /// Applies the toggle and the page's rate class, keyed by client address
-/// for every caller: public pages do not look at sessions.
+/// for every caller. While the public UI is on, public pages do not look
+/// at sessions. While it is off, a page exists only for a signed-in
+/// account holder in own-pages-only mode ([`crate::selfview`]); which
+/// pages that account may open is the route's check.
 fn gate<'a>(
     st: &'a WebState,
     client: Option<ClientIp>,
     class: Class,
+    headers: &axum::http::HeaderMap,
 ) -> Result<Req<'a>, (Arc<LoadedConfig>, Fail)> {
     let cfg = st.api.config.current();
-    if !cfg.config.access.public_ui {
-        return Err((cfg, Fail::Absent));
-    }
+    let own = if cfg.config.access.public_ui {
+        None
+    } else {
+        match crate::selfview::signed_in(&st.public.selfview, &cfg.config, headers) {
+            Some(d) => Some(d),
+            None => return Err((cfg, Fail::Absent)),
+        }
+    };
     let limit = class.limit(&cfg.config, None);
     let addr = client_addr(client);
     if let Err((_, retry)) = st.api.limiter.check_ip(class, addr, limit) {
         farsight_api::metrics::rate_limited(class);
         return Err((cfg, Fail::Limited(retry)));
     }
-    Ok(Req { st, cfg, addr })
+    Ok(Req { st, cfg, addr, own })
 }
 
 impl Req<'_> {
@@ -819,6 +865,21 @@ impl Req<'_> {
     /// never mixes two configs.
     pub fn config(&self) -> &Config {
         &self.cfg.config
+    }
+
+    /// The layout data of a page at `path`, as [`chrome`] builds it, with
+    /// the "Sign out" button on a page made for a signed-in account.
+    pub fn chrome(&self, og_title: &str, og_text: &'static str, path: &str) -> Chrome {
+        Chrome {
+            signed_in: self.own.is_some(),
+            ..chrome(self.config(), og_title, og_text, path)
+        }
+    }
+
+    /// Own pages only: whether this request may open `did`'s pages. Always
+    /// while the public UI is on.
+    pub fn may_open(&self, did: &Did) -> bool {
+        self.own.as_ref().is_none_or(|o| o == did)
     }
 
     /// Takes a render slot and, for the page's queries (which run one at
@@ -917,6 +978,7 @@ async fn serve<'a, F, Fut>(
     st: &'a WebState,
     page: Page,
     client: Option<axum::Extension<ClientIp>>,
+    headers: &axum::http::HeaderMap,
     class: Class,
     f: F,
 ) -> Response
@@ -925,20 +987,22 @@ where
     Fut: std::future::Future<Output = Result<Response, Fail>> + 'a,
 {
     let started = Instant::now();
-    let resp = match gate(st, client.map(|c| c.0), class) {
+    let resp = match gate(st, client.map(|c| c.0), class, headers) {
         Err((cfg, f)) => fail(&cfg.config, f),
         Ok(req) => {
             let cfg = req.cfg.clone();
+            let own = req.own.is_some();
             // One page is several reads, each with its own timeout: the
             // page as a whole gets a deadline too, so that a request
             // made to be slow (a far page, a filter that matches
             // nothing) gives its render slot back in bounded time.
             let within = page_deadline(cfg.config.rate_limit.query_timeout.get());
-            match tokio::time::timeout(within, f(req)).await {
+            let r = match tokio::time::timeout(within, f(req)).await {
                 Ok(Ok(r)) => r,
                 Ok(Err(f)) => fail(&cfg.config, f),
                 Err(_) => fail(&cfg.config, Fail::Busy),
-            }
+            };
+            if own { private(r) } else { r }
         }
     };
     metrics::observe(page, resp.status(), started.elapsed());
@@ -955,18 +1019,35 @@ type Client = Option<axum::Extension<ClientIp>>;
 const API_ONLY: &str = "Farsight\n\nThis instance exposes an ATProto block-graph API.\nSee \
                         https://atproto.com for protocol details.\n";
 
-/// `GET /`: the public home while the public UI is on; else the way to
-/// the dashboard while the admin UI is on; else a few lines of text, so
-/// that an API-only instance does not look broken. Decided per request.
-/// Only the first is a public UI request (rate class, metrics).
-async fn root(State(st): St, client: Client, RawQuery(q): RawQuery) -> Response {
+/// `GET /`: the public home while the public UI is on; while it is off
+/// and the admin UI on, the account holders' sign-in, or the signed-in
+/// account's own page (own pages only), or, where the hostname cannot
+/// host the sign-in (an address, a single label, a port), the way to the
+/// dashboard; with neither UI a few lines of text, so that an API-only
+/// instance does not look broken.
+/// Decided per request. Only the first is a public UI request (rate
+/// class, metrics).
+async fn root(
+    State(st): St,
+    headers: axum::http::HeaderMap,
+    client: Client,
+    RawQuery(q): RawQuery,
+) -> Response {
     let cfg = st.api.config.current();
     if cfg.config.access.public_ui {
         let q = Params::parse(q.as_deref().unwrap_or(""));
-        return serve(&st, Page::Home, client, Class::PublicUi, |r| async move {
-            pages::home(&r, &q).await
-        })
+        return serve(
+            &st,
+            Page::Home,
+            client,
+            &headers,
+            Class::PublicUi,
+            |r| async move { pages::home(&r, &q).await },
+        )
         .await;
+    }
+    if crate::selfview::live(&cfg.config) {
+        return crate::privacy::page(State(st), headers, client).await;
     }
     if cfg.admin_auth() != AdminAuth::Disabled {
         // Not permanent and not stored: turning the public UI on changes
@@ -984,42 +1065,80 @@ async fn root(State(st): St, client: Client, RawQuery(q): RawQuery) -> Response 
         .into_response()
 }
 
-async fn search_route(State(st): St, client: Client, RawQuery(q): RawQuery) -> Response {
-    serve(&st, Page::Search, client, Class::UiLookup, |r| async move {
-        pages::search(&r, &Params::parse(q.as_deref().unwrap_or(""))).await
-    })
+async fn search_route(
+    State(st): St,
+    headers: axum::http::HeaderMap,
+    client: Client,
+    RawQuery(q): RawQuery,
+) -> Response {
+    serve(
+        &st,
+        Page::Search,
+        client,
+        &headers,
+        Class::UiLookup,
+        |r| async move {
+            // Own pages only: there is nothing to search for.
+            if r.own.is_some() {
+                return Err(Fail::Absent);
+            }
+            pages::search(&r, &Params::parse(q.as_deref().unwrap_or(""))).await
+        },
+    )
     .await
 }
 
 async fn did_route(
     State(st): St,
+    headers: axum::http::HeaderMap,
     client: Client,
     path: Result<Path<String>, PathRejection>,
     RawQuery(q): RawQuery,
 ) -> Response {
-    serve(&st, Page::Did, client, Class::PublicUi, |r| async move {
-        let did = parse_did(path)?;
-        pages::did(&r, &did, &Params::parse(q.as_deref().unwrap_or(""))).await
-    })
+    serve(
+        &st,
+        Page::Did,
+        client,
+        &headers,
+        Class::PublicUi,
+        |r| async move {
+            let did = parse_did(path)?;
+            if !r.may_open(&did) {
+                return Err(Fail::Absent);
+            }
+            pages::did(&r, &did, &Params::parse(q.as_deref().unwrap_or(""))).await
+        },
+    )
     .await
 }
 
 async fn list_route(
     State(st): St,
+    headers: axum::http::HeaderMap,
     client: Client,
     path: Result<Path<(String, String)>, PathRejection>,
     RawQuery(q): RawQuery,
 ) -> Response {
-    serve(&st, Page::List, client, Class::PublicUi, |r| async move {
-        let (owner, rkey) = parse_list(path)?;
-        pages::list(
-            &r,
-            &owner,
-            &rkey,
-            &Params::parse(q.as_deref().unwrap_or("")),
-        )
-        .await
-    })
+    serve(
+        &st,
+        Page::List,
+        client,
+        &headers,
+        Class::PublicUi,
+        |r| async move {
+            let (owner, rkey) = parse_list(path)?;
+            if !r.may_open(&owner) {
+                return Err(Fail::Absent);
+            }
+            pages::list(
+                &r,
+                &owner,
+                &rkey,
+                &Params::parse(q.as_deref().unwrap_or("")),
+            )
+            .await
+        },
+    )
     .await
 }
 
