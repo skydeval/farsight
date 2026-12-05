@@ -36,6 +36,8 @@ database schema; each entry says so where it does.
   `Url::origin()` on nested `blob:` URLs). Farsight calls `origin()`
   only on `http` and `https` URLs it has already checked, so it was not
   affected; the dependency check flagged the version.
+- `pin-project-lite` 0.2.19: 0.2.17 was yanked, which the dependency
+  check refuses.
 
 ## [0.8.0] - 2026-11-21
 
