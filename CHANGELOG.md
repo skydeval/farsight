@@ -30,6 +30,13 @@ database schema; each entry says so where it does.
   The API still answers whoever `access.reads` lets in. See
   [web-ui.md](docs/design/web-ui.md#own-pages-only).
 
+### Fixed
+
+- `url` 2.5.9, for RUSTSEC-2026-0592 (unbounded recursion in
+  `Url::origin()` on nested `blob:` URLs). Farsight calls `origin()`
+  only on `http` and `https` URLs it has already checked, so it was not
+  affected; the dependency check flagged the version.
+
 ## [0.8.0] - 2026-11-21
 
 ### Added
