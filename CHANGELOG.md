@@ -7,7 +7,7 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 Before 1.0, a minor version may change addresses, settings or the
 database schema; each entry says so where it does.
 
-## [Unreleased]
+## [0.9.0] - 2026-12-05
 
 ### Changed
 
@@ -1568,6 +1568,7 @@ Database schema version 9.
 - A Docker image and a compose file that runs the server, the backfill
   service and PostgreSQL.
 
+[0.9.0]: https://github.com/skydeval/farsight/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/skydeval/farsight/compare/v0.7.2...v0.8.0
 [0.7.2]: https://github.com/skydeval/farsight/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/skydeval/farsight/compare/v0.7.0...v0.7.1
