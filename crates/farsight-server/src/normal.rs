@@ -260,6 +260,9 @@ pub async fn run(
         gates: gates.clone(),
         version: VERSION,
         usage: Arc::default(),
+        follows: Arc::new(farsight_api::follows::FollowChecker::new(SafeClient::new(
+            SafeClientConfig::from_config(&cfg, VERSION),
+        ))),
     });
     let status = Arc::new(farsight_web::ServerStatus::default());
     let (reset_tx, mut reset_rx) = watch::channel(false);

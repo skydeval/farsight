@@ -131,6 +131,14 @@
           "type": "boolean",
           "description": "Present and true when the AppView this instance asks (`backfill.list_takedowns`) no longer serves the list although its record is present: it has been taken down by that AppView's moderation, which no longer enforces it. Farsight still counts the list; what to make of the mark is the caller's choice."
         },
+        "excepted": {
+          "type": "boolean",
+          "description": "Present and true when the blocker follows `actor`: a follow cancels a list block, so this listblock does not block `actor`. The item is kept as data. Whether the blocker follows is asked of the AppView this instance is configured with (`follow_exceptions`)."
+        },
+        "exceptedUnknown": {
+          "type": "boolean",
+          "description": "Present and true when whether the blocker follows `actor` could not be found out for this answer; the listblock is then counted as a block."
+        },
         "blocker": {
           "type": "string",
           "format": "did",

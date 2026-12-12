@@ -14,20 +14,31 @@ pub const LISTS: &str = "farsight_lists";
 /// `farsight_coverage_snapshot_age_seconds`: time since the coverage
 /// snapshot that responses are composed on was read.
 pub const SNAPSHOT_AGE: &str = "farsight_coverage_snapshot_age_seconds";
+/// `farsight_follow_checks_total{outcome}`: requests to the AppView asking
+/// whether a list's subscriber follows the account it names
+/// ([`crate::follows`]); `outcome` is `answered` or `failed`.
+pub const FOLLOW_CHECKS: &str = "farsight_follow_checks_total";
 
 /// Every API metric.
-pub const ALL: [&str; 6] = [
+pub const ALL: [&str; 7] = [
     QUERY_REQUESTS,
     QUERY_DURATION,
     RATE_LIMITED,
     COVERAGE_EXCEPTIONS,
     LISTS,
     SNAPSHOT_AGE,
+    FOLLOW_CHECKS,
 ];
 
 /// Counts one rate-limited request of `class`.
 pub fn rate_limited(class: crate::ratelimit::Class) {
     metrics::counter!(RATE_LIMITED, "class" => class.label()).increment(1);
+}
+
+/// Counts one follow check request to the AppView.
+pub fn follow_check(answered: bool) {
+    let outcome = if answered { "answered" } else { "failed" };
+    metrics::counter!(FOLLOW_CHECKS, "outcome" => outcome).increment(1);
 }
 
 /// Registers every series at zero so it is visible before first use.
@@ -50,6 +61,9 @@ pub fn register() {
     }
     for s in farsight_storage::codes::TrackState::ALL {
         metrics::gauge!(LISTS, "state" => s.api_name()).set(0.0);
+    }
+    for outcome in ["answered", "failed"] {
+        metrics::counter!(FOLLOW_CHECKS, "outcome" => outcome).increment(0);
     }
     for e in crate::Endpoint::ALL {
         metrics::counter!(QUERY_REQUESTS, "endpoint" => e.label(), "status" => "200").increment(0);

@@ -12,6 +12,7 @@ pub mod clientip;
 pub mod config_store;
 pub mod cursor;
 pub mod error;
+pub mod follows;
 pub mod freshness;
 pub mod handlers;
 #[cfg(any(test, feature = "harness"))]
@@ -131,6 +132,9 @@ pub struct ApiState {
     pub version: &'static str,
     /// Requests answered per endpoint since start, for the dashboard.
     pub usage: Arc<usage::Usage>,
+    /// Whether a list's subscriber follows the account it names, asked of
+    /// the AppView ([`follows`]).
+    pub follows: Arc<follows::FollowChecker>,
 }
 
 /// Endpoint classes for access, limits and caching.

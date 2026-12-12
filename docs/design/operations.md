@@ -202,6 +202,7 @@ reports which of the changed keys still need a restart.
 |---|---|
 | `[public_ui]`, all keys | apply at once |
 | `[access]`: `reads`, `cors`, `public_ui` | apply at once |
+| `[follow_exceptions]`, all keys | apply at once |
 | `[auth]`, `[proxy]` | apply at once |
 | `server.contact` | applies at once |
 | `[rate_limit]`: `anon_rps`, `anon_burst`, `key_rps`, `key_burst`, `admin_backfill_rps`, `key_backfill_rps`, `ui_lookup_rps`, `query_timeout` | apply at once |
@@ -378,6 +379,20 @@ to as a block list, and marking the lists it no longer serves
 | `confirm_after` | `"1h"` | A list is marked after two "not found" answers at least this far apart, and only once its record's `createdAt` is older than this. An answer that gives nothing to go by is retried after it too. Between 1 s and 7 days. |
 | `recheck` | `"24h"` | How often a served list is asked about again. |
 | `recheck_taken_down` | `"6h"` | How often a marked list is asked about again, so that a takedown that is reversed clears. |
+
+### `[follow_exceptions]`
+
+Asking an AppView whether a list's subscriber follows the account the
+list names: a follow cancels the list's block
+([api.md](api.md#follows-cancel-list-blocks)). The server asks while
+answering `checkBlocks` and `getIncomingListBlocks`, only for pairs
+that hold list blocks.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `appview_url` | `"https://public.api.bsky.app"` | The AppView asked (`app.bsky.graph.getRelationships`). An `http://` or `https://` URL. A change needs a fresh sign-in when saved from the admin UI. |
+| `cache_ttl` | `"5m"` | How long an answer about one pair of accounts is reused. Between 1 s and 1 day. A follow or unfollow shows in answers within this time. |
+| `rps` | `10` | Request rate towards the AppView. Positive. A budget of its own; a pair it leaves unasked is answered as if there were no follow, and named in `partialFor` with `follows_unknown`. |
 
 ### `[access]`
 
@@ -764,6 +779,7 @@ of the API contract.
 | `farsight_coverage_exceptions` | gauge | `kind` (the nine counters of `freshness.coverage.exceptions`, by their field names, such as `unreachableRepos`) |
 | `farsight_lists` | gauge | `state` (the nine tracking states of [list-indexing.md](list-indexing.md#list-state)) |
 | `farsight_coverage_snapshot_age_seconds` | gauge | Time since the coverage snapshot in use was read; past 30 s responses carry `coverage_stale` ([coverage.md](coverage.md#the-global-snapshot)) |
+| `farsight_follow_checks_total` | counter | `outcome` (`answered`, `failed`): requests to the AppView asking whether a list's subscriber follows the account it names ([api.md](api.md#follows-cancel-list-blocks)) |
 
 The admin dashboard also shows, per endpoint and since the process
 started, the requests, the errors (status 400 and above other than

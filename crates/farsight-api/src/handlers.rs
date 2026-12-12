@@ -216,6 +216,19 @@ pub async fn get_incoming_list_blocks(st: &Arc<ApiState>, p: &Params) -> Result<
         None => (Vec::new(), composite(&v, &mut tx, None).await?),
     };
     tx.rollback().await?;
+    // A listblock whose author follows the actor does not block it: asked
+    // of the AppView for the page's blockers ([`crate::follows`]).
+    let mut blockers: Vec<String> = rows.iter().map(|r| r.blocker.clone()).collect();
+    blockers.sort();
+    blockers.dedup();
+    let follows = if blockers.is_empty() {
+        Default::default()
+    } else {
+        let cfg = st.config.current();
+        st.follows
+            .relationships(&cfg.config, actor.as_str(), &blockers)
+            .await
+    };
     let items: Vec<Value> = rows
         .iter()
         .map(|r| {
@@ -228,6 +241,15 @@ pub async fn get_incoming_list_blocks(st: &Arc<ApiState>, p: &Params) -> Result<
             insert_opt(&mut m, "listName", r.list.name.clone());
             if r.list.taken_down {
                 m.insert("listTakenDown".into(), json!(true));
+            }
+            match follows.get(&r.blocker) {
+                Some(f) if f.followed_by => {
+                    m.insert("excepted".into(), json!(true));
+                }
+                Some(_) => {}
+                None => {
+                    m.insert("exceptedUnknown".into(), json!(true));
+                }
             }
             m.insert("blocker".into(), json!(r.blocker));
             m.insert(
@@ -636,16 +658,32 @@ pub(crate) struct Relation {
     /// Those of `lists` that are marked taken down (the configured
     /// AppView no longer serves them), in the same order.
     pub taken_down: Vec<String>,
+    /// The lists whose block the blocking party's follow of the blocked
+    /// party cancels ([`crate::follows`]): not a block, kept as data.
+    pub excepted: Vec<String>,
 }
 
 impl Relation {
-    /// Whether the direction holds any block.
+    /// Whether the direction holds any block. An excepted list is not one.
     pub fn any(&self) -> bool {
         self.direct || !self.lists.is_empty()
     }
 
-    /// The `#relation` object. `listsTruncated` and `takenDown` are
-    /// present only when set.
+    /// Whether there is anything to report: a block, or a list block a
+    /// follow cancels.
+    pub fn reported(&self) -> bool {
+        self.any() || !self.excepted.is_empty()
+    }
+
+    /// The blocking party follows the blocked one: its list blocks are
+    /// cancelled and move to `excepted`. A direct block stays.
+    pub fn except(&mut self) {
+        self.excepted = std::mem::take(&mut self.lists);
+        self.taken_down.clear();
+    }
+
+    /// The `#relation` object. `listsTruncated`, `takenDown` and
+    /// `exceptedLists` are present only when set.
     pub fn json(&self) -> Value {
         let mut m = Map::new();
         m.insert("direct".into(), json!(self.direct));
@@ -655,6 +693,9 @@ impl Relation {
         }
         if !self.taken_down.is_empty() {
             m.insert("takenDown".into(), json!(self.taken_down));
+        }
+        if !self.excepted.is_empty() {
+            m.insert("exceptedLists".into(), json!(self.excepted));
         }
         Value::Object(m)
     }
@@ -717,6 +758,7 @@ impl<'a> PairIndex<'a> {
             lists: lists.into_iter().map(|(u, _)| u).collect(),
             lists_truncated,
             taken_down,
+            excepted: Vec::new(),
         }
     }
 }
@@ -765,12 +807,49 @@ pub async fn check_blocks(st: &Arc<ApiState>, p: &Params) -> Result<Reply, XrpcE
     tx.rollback().await?;
 
     let pairs = PairIndex::new(&rows, inc);
-    let mut results = Vec::new();
+    let mut relations: Vec<(&String, Relation, Relation)> = Vec::new();
     for d in &others {
         let Some(o) = oa.get(d) else { continue };
-        let blocks_actor = pairs.relation(o.id, x_id);
-        let blocked_by_actor = pairs.relation(x_id, o.id);
-        if blocks_actor.any() || blocked_by_actor.any() {
+        relations.push((d, pairs.relation(o.id, x_id), pairs.relation(x_id, o.id)));
+    }
+    // A list block does not count while its subscriber follows the
+    // account the list names: asked of the AppView for the pairs that
+    // have one. One that could not be asked about counts, and the pair is
+    // partial for it.
+    let with_lists: Vec<String> = relations
+        .iter()
+        .filter(|(_, b, by)| !b.lists.is_empty() || !by.lists.is_empty())
+        .map(|(d, _, _)| (*d).clone())
+        .collect();
+    let follows = if with_lists.is_empty() {
+        Default::default()
+    } else {
+        let cfg = st.config.current();
+        st.follows
+            .relationships(&cfg.config, x.as_str(), &with_lists)
+            .await
+    };
+    let mut follows_unknown: std::collections::HashSet<String> = Default::default();
+    let mut results = Vec::new();
+    for (d, mut blocks_actor, mut blocked_by_actor) in relations {
+        if !blocks_actor.lists.is_empty() || !blocked_by_actor.lists.is_empty() {
+            match follows.get(d) {
+                Some(f) => {
+                    // The other party follows the actor: its lists do not
+                    // block the actor; and the other way round.
+                    if f.followed_by {
+                        blocks_actor.except();
+                    }
+                    if f.following {
+                        blocked_by_actor.except();
+                    }
+                }
+                None => {
+                    follows_unknown.insert(d.clone());
+                }
+            }
+        }
+        if blocks_actor.reported() || blocked_by_actor.reported() {
             results.push(json!({
                 "did": d,
                 "blocksActor": blocks_actor.json(),
@@ -793,6 +872,9 @@ pub async fn check_blocks(st: &Arc<ApiState>, p: &Params) -> Result<Reply, XrpcE
         }
         if rows.truncated.contains(&o.id) {
             reasons.insert(LISTBLOCKS_TRUNCATED);
+        }
+        if follows_unknown.contains(d) {
+            reasons.insert(crate::follows::FOLLOWS_UNKNOWN);
         }
         for l in rows
             .listblocks
@@ -1062,6 +1144,31 @@ mod tests {
         assert_eq!(r.lists.len(), 3, "a taken-down list still blocks");
         assert_eq!(r.taken_down, [r.lists[1].clone()]);
         assert_eq!(r.json()["takenDown"], json!([r.lists[1]]));
+    }
+
+    #[test]
+    fn a_follow_moves_list_blocks_to_excepted_and_leaves_a_direct_block() {
+        let mut r = Relation {
+            direct: true,
+            lists: vec!["at://l1".into()],
+            lists_truncated: false,
+            taken_down: vec!["at://l1".into()],
+            excepted: Vec::new(),
+        };
+        r.except();
+        assert!(r.any());
+        assert_eq!(
+            r.json(),
+            json!({"direct": true, "lists": [], "exceptedLists": ["at://l1"]})
+        );
+        let mut l = Relation {
+            lists: vec!["at://l2".into()],
+            ..Relation::default()
+        };
+        assert!(l.json().get("exceptedLists").is_none());
+        l.except();
+        assert!(!l.any() && l.reported());
+        assert!(!Relation::default().reported());
     }
 
     #[test]

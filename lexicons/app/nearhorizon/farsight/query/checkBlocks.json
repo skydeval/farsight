@@ -136,7 +136,16 @@
             "format": "at-uri"
           },
           "maxLength": 100,
-          "description": "Lists naming the blocked party that the blocking party listblocks, in URI order, at most 100."
+          "description": "Lists naming the blocked party that the blocking party listblocks, in URI order, at most 100. A list is left out, and named in `exceptedLists` instead, when the blocking party follows the blocked party: a follow cancels a list block."
+        },
+        "exceptedLists": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "at-uri"
+          },
+          "maxLength": 100,
+          "description": "Present when non-empty: lists naming the blocked party that the blocking party listblocks, whose block is cancelled because the blocking party follows the blocked party. Not a block; a direct block is not cancelled by a follow. Whether the blocking party follows is asked of the AppView this instance is configured with (`follow_exceptions`); when that cannot be found out, the lists stay in `lists` and the pair is in `partialFor` with `follows_unknown`."
         },
         "listsTruncated": {
           "type": "boolean",
@@ -185,7 +194,8 @@
               "list_not_tracked",
               "discovery_truncated",
               "party_debt",
-              "listblocks_truncated"
+              "listblocks_truncated",
+              "follows_unknown"
             ],
             "description": "Why coverage is not `complete`, or what a `complete` scope excludes. Open enum."
           }

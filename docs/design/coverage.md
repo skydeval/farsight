@@ -197,6 +197,7 @@ names what a `complete` scope leaves out. The last use matters: a
 | `discovery_truncated` | The network-wide claim cannot be made and the discovery run for the subject did not check every reference: it stopped at its reference cap, or a reference could not be read. Level `partial`. | A later discovery run completes, or the first full sweep completes. |
 | `party_debt` | `checkBlocks`: the actor or one of the `others` has an open re-list debt. | A clean listing of that account. |
 | `listblocks_truncated` | `checkBlocks`: the actor or one of the `others` holds listblocks on more than 1,000 lists. Only the first 1,000, in the order of Farsight's list ids, are weighed, so a block through one of the others is not known. For the actor it makes the response `partial`; for one of the `others`, its pair. | The account holds listblocks on 1,000 lists or fewer. |
+| `follows_unknown` | `checkBlocks`: the pair holds list blocks, and whether the blocking party follows the blocked party (which would cancel them, [api.md](api.md#follows-cancel-list-blocks)) could not be asked of the AppView: an error, a timeout, or the rate budget spent. The list blocks are counted. Only in `partialFor`. | The next answer whose request to the AppView succeeds. |
 
 ## Exceptions
 
@@ -384,7 +385,9 @@ beyond that, with its reasons:
 - a `ready` or `retained` list the other listblocks, and that names X,
   fails `covered(fetched_witness)`: the gap reason;
 - the other holds listblocks on more than 1,000 lists:
-  `listblocks_truncated`.
+  `listblocks_truncated`;
+- the pair holds list blocks and whether a follow cancels them could
+  not be found out: `follows_unknown`.
 
 One call weighs at most 1,000 lists per account, the first by
 Farsight's list ids. The bound keeps the work of one call in

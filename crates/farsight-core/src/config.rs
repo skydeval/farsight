@@ -116,6 +116,34 @@ pub struct Config {
     pub rate_limit: RateLimitConfig,
     /// `[metrics]`.
     pub metrics: MetricsConfig,
+    /// `[follow_exceptions]`.
+    pub follow_exceptions: FollowExceptionsConfig,
+}
+
+/// `[follow_exceptions]`: a subscriber's follow of a listed account cancels
+/// the list's block against it, as Bluesky applies it. Farsight asks the
+/// AppView whether the subscriber follows the account
+/// (`app.bsky.graph.getRelationships`) when an answer holds list blocks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FollowExceptionsConfig {
+    /// Base URL of the AppView asked.
+    pub appview_url: String,
+    /// How long an answer about one pair of accounts is reused.
+    pub cache_ttl: ConfigDuration,
+    /// Requests per second towards the AppView; positive. A budget of its
+    /// own.
+    pub rps: u32,
+}
+
+impl Default for FollowExceptionsConfig {
+    fn default() -> Self {
+        FollowExceptionsConfig {
+            appview_url: "https://public.api.bsky.app".to_owned(),
+            cache_ttl: ConfigDuration::mins(5),
+            rps: 10,
+        }
+    }
 }
 
 /// `[server]`.
@@ -1439,6 +1467,7 @@ impl Config {
                 b.list_fetch_max_attempts,
             ),
             ("backfill.list_takedowns.rps", b.list_takedowns.rps),
+            ("follow_exceptions.rps", self.follow_exceptions.rps),
         ] {
             if value == 0 {
                 return Err(invalid(key, "must be positive"));
@@ -1468,6 +1497,11 @@ impl Config {
                 "backfill.list_takedowns.appview_url",
                 b.list_takedowns.appview_url.as_str(),
                 b.list_takedowns.enabled,
+            ),
+            (
+                "follow_exceptions.appview_url",
+                self.follow_exceptions.appview_url.as_str(),
+                true,
             ),
         ] {
             if (required || !value.is_empty()) && !is_http_url(value) {
@@ -1562,7 +1596,7 @@ impl Config {
         let t = &self.firehose.tuning;
         let b = &self.backfill;
         // (key, value, at least, at most)
-        let bounded: [(&str, ConfigDuration, Duration, Duration); 23] = [
+        let bounded: [(&str, ConfigDuration, Duration, Duration); 24] = [
             // Answers call the index current for this long after the
             // last applied event: hours of it would hide an outage.
             (
@@ -1684,6 +1718,13 @@ impl Config {
                 b.list_takedowns.recheck_taken_down,
                 SEC,
                 MAX_CONFIG_DURATION,
+            ),
+            // Zero would ask again on every answer.
+            (
+                "follow_exceptions.cache_ttl",
+                self.follow_exceptions.cache_ttl,
+                SEC,
+                DAY,
             ),
             (
                 "limits.list_grace",

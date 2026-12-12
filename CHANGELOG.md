@@ -7,6 +7,26 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 Before 1.0, a minor version may change addresses, settings or the
 database schema; each entry says so where it does.
 
+## [Unreleased]
+
+### Changed
+
+- A follow cancels a list block, as Bluesky now applies it: an account
+  that subscribes to a moderation list naming another account does not
+  block it while it follows it, and does again once it unfollows. A
+  direct block is not affected. `checkBlocks` moves such lists from
+  `lists` to a new `exceptedLists` in the relation, and
+  `getIncomingListBlocks` marks such items `excepted: true`, so the
+  excepted list blocks stay visible as data. Farsight indexes no
+  follows: it asks an AppView (`app.bsky.graph.getRelationships`) for
+  the pairs of an answer that hold list blocks, through a new
+  `[follow_exceptions]` table (`appview_url`, `cache_ttl` 5 minutes,
+  `rps` 10). When the AppView cannot be asked, the list blocks count,
+  and `checkBlocks` names the pair in `partialFor` with the new reason
+  `follows_unknown` (`getIncomingListBlocks`: `exceptedUnknown: true`).
+  New metric `farsight_follow_checks_total{outcome}`. See
+  [api.md](docs/design/api.md#follows-cancel-list-blocks).
+
 ## [0.9.0] - 2026-12-05
 
 ### Changed

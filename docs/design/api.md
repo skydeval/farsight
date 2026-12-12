@@ -283,8 +283,9 @@ through the viewer's whole incoming set.
   "freshness": { } }
 ```
 
-- `results` lists only the DIDs with at least one relation. A DID
-  absent from `results` has no known block with `actor`.
+- `results` lists only the DIDs with at least one relation, counting a
+  list block a follow cancels (`exceptedLists`, below). A DID absent
+  from `results` has no known block with `actor`.
 - `blocksActor` are blocks held by `did` against `actor`;
   `blockedByActor` are blocks held by `actor` against `did`. `direct`
   says an `app.bsky.graph.block` record exists; `lists` are the lists
@@ -300,6 +301,12 @@ through the viewer's whole incoming set.
   stay in `lists` and the relation is reported as before. A caller
   that blocks as the AppView does treats the relation as holding only
   if `direct` is true or `lists` has a URI that is not in `takenDown`.
+- **A follow cancels a list block** ([below](#follows-cancel-list-blocks)).
+  When the blocking party follows the blocked party, its lists leave
+  `lists` and are named in `exceptedLists` instead (present only when
+  not empty). A direct block is not cancelled. When whether it follows
+  could not be found out, the lists stay in `lists` and the pair is in
+  `partialFor` with the reason `follows_unknown`.
 - One call weighs at most 1,000 lists per account (the actor and each
   of the `others`). An account that holds listblocks on more is
   `partial` with the reason `listblocks_truncated`: at response level
@@ -332,6 +339,31 @@ still blocks in every answer, and the answers say it is marked.
 
 Each field is absent while the list is not marked, and always absent
 while the checks are off, so callers that do not read it see no change.
+
+### Follows cancel list blocks
+
+An account that listblocks a list naming another account does not
+block it while it follows it; unfollowing puts the block back. This is
+how Bluesky applies list blocks, decided at read time from the current
+follows, so it covers old subscriptions too. A direct block is not
+affected, and only the blocking party's follow counts, not the other
+way round.
+
+Farsight does not index follows. For the pairs of an answer that hold
+list blocks, it asks the AppView configured in `[follow_exceptions]`
+(`app.bsky.graph.getRelationships`, up to 30 accounts a request, within
+3 seconds for the whole answer). Answers are reused per pair for
+`cache_ttl` (5 minutes by default), and the requests have a rate budget
+of their own (`rps`). A pair the AppView could not be asked about is
+counted as before the rule: its list blocks hold.
+
+| Endpoint | Field |
+|---|---|
+| `checkBlocks` | `exceptedLists` in a relation: the lists whose block the blocking party's follow cancels; they are not in `lists`. `partialFor` reason `follows_unknown` when it could not be found out |
+| `getIncomingListBlocks` | `excepted: true` on an item whose blocker follows `actor`; `exceptedUnknown: true` when it could not be found out |
+
+The excepted rows stay in every answer as data, so that a client can
+say "subscribes to a list that names you, but follows you".
 
 ### `query.getStats`
 

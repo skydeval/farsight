@@ -26,6 +26,7 @@ pub const CONFIG_CHANNEL: &str = "farsight_config";
 pub const HOT_KEYS: &[&str] = &[
     "access.",
     "public_ui.",
+    "follow_exceptions.",
     "auth.",
     "proxy.",
     "server.contact",
@@ -80,8 +81,8 @@ const PUBLIC_UI_WIDENING: [&str; 6] = [
 /// - every `auth.*`, `net.*`, `proxy.*` and `metrics.*` key;
 /// - `storage.database_url`, `server.hostname`, `firehose.urls`,
 ///   `backfill.plc_url`, `backfill.lodestar_url`, `backfill.relay_url`,
-///   `backfill.backlinks.url`, `backfill.list_takedowns.appview_url` and
-///   `public_ui.record_viewer_url`;
+///   `backfill.backlinks.url`, `backfill.list_takedowns.appview_url`,
+///   `follow_exceptions.appview_url` and `public_ui.record_viewer_url`;
 /// - an `access.*` key that lets more callers in (`reads` towards
 ///   `public`, `cors` or `public_ui` switched on);
 /// - a public-UI switch that shows more ([`PUBLIC_UI_WIDENING`]) turned
@@ -118,6 +119,7 @@ pub fn sensitive_changes(old: &config::Config, new: &config::Config) -> Vec<Stri
                         | "backfill.relay_url"
                         | "backfill.backlinks.url"
                         | "backfill.list_takedowns.appview_url"
+                        | "follow_exceptions.appview_url"
                         | "public_ui.record_viewer_url"
                 )
         })
@@ -405,6 +407,7 @@ mod tests {
     fn hot_keys() {
         assert!(is_hot("access.reads"));
         assert!(is_hot("access.public_ui"));
+        assert!(is_hot("follow_exceptions.cache_ttl"));
         assert!(is_hot("public_ui.excluded_dids"));
         assert!(!is_hot("storage.block_history_enabled"));
         assert!(is_hot("backfill.sweep.enabled"));
@@ -444,6 +447,11 @@ mod tests {
             with(&|c| c.backfill.list_takedowns.appview_url = "https://appview.evil.example".into()),
             ["backfill.list_takedowns.appview_url"]
         );
+        assert_eq!(
+            with(&|c| c.follow_exceptions.appview_url = "https://appview.evil.example".into()),
+            ["follow_exceptions.appview_url"]
+        );
+        assert!(with(&|c| c.follow_exceptions.rps += 1).is_empty());
         assert_eq!(
             with(&|c| c.net.allow_http_hosts = vec!["198.51.100.1".into()]),
             ["net.allow_http_hosts"]

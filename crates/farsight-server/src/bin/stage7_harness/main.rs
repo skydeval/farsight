@@ -3169,6 +3169,144 @@ async fn check_selfview(c: &mut Checks, ctx: &Ctx) -> Result<(), String> {
     Ok(())
 }
 
+// ------------------------------------------- 17. follows cancel list blocks
+
+async fn check_follow_exceptions(c: &mut Checks, ctx: &Ctx) -> Result<(), String> {
+    c.section("17. a follow cancels a list block (follow_exceptions, the stand-in AppView)");
+    // The rows of section 16: OTHER blocks HOLDER directly and through two
+    // lists naming HOLDER (OTHER's own and HOLDER's), both listblocked by
+    // OTHER.
+    seed_selfview(ctx).await?;
+    let text = format!(
+        "{}\n[follow_exceptions]\nappview_url = \"{}\"\ncache_ttl = \"1s\"\n",
+        ctx.config(HOSTNAME, &format!("admin_ui = true\nadmin_did = \"{D1}\"")),
+        ctx.standin.base
+    );
+    let s = Srv::with_config("follows", &text, &[]).await?;
+    let lists = || {
+        let mut v = vec![
+            format!("at://{HOLDER}/app.bsky.graph.list/{OWN_LIST}"),
+            format!("at://{OTHER}/app.bsky.graph.list/{OTHER_LIST}"),
+        ];
+        v.sort();
+        serde_json::json!(v)
+    };
+    let check = |q: String| {
+        let base = s.base.clone();
+        async move {
+            ctx.fresh()
+                .get(
+                    &format!("{base}/xrpc/app.nearhorizon.farsight.query.{q}"),
+                    &[],
+                )
+                .await
+        }
+    };
+    let pair = format!("checkBlocks?actor={HOLDER}&others={OTHER}");
+    let settle = || tokio::time::sleep(Duration::from_millis(1100));
+
+    // No follow: the list blocks count.
+    ctx.standin.reset();
+    let r = check(pair.clone()).await?;
+    let rel = &r.body["results"][0];
+    c.check(
+        "no follow: blocksActor names both lists in `lists`, with the direct block, and no exceptedLists; follows_unknown is not among the pair's reasons",
+        r.status == 200
+            && rel["blocksActor"]["direct"] == true
+            && rel["blocksActor"]["lists"] == lists()
+            && rel["blocksActor"].get("exceptedLists").is_none()
+            && !r.text.contains("follows_unknown"),
+        r.short(),
+    );
+
+    // The blocker follows the blocked account: the lists are excepted.
+    settle().await;
+    ctx.standin.set(Knobs {
+        follows: vec![(OTHER.to_owned(), HOLDER.to_owned())],
+        ..Knobs::default()
+    });
+    let before = ctx.standin.relationship_requests();
+    let r = check(pair.clone()).await?;
+    let again = check(pair.clone()).await?;
+    let asked = ctx.standin.relationship_requests() - before;
+    let rel = &r.body["results"][0];
+    c.check(
+        "OTHER follows HOLDER: the lists move to exceptedLists, `lists` is empty, the direct block stays; a second call inside cache_ttl asks the AppView nothing more",
+        rel["blocksActor"]["direct"] == true
+            && rel["blocksActor"]["lists"] == serde_json::json!([])
+            && rel["blocksActor"]["exceptedLists"] == lists()
+            && again.body["results"] == r.body["results"]
+            && asked == 1,
+        format!("{} (asked {asked})", r.short()),
+    );
+
+    // Only the other way round: no exception.
+    settle().await;
+    ctx.standin.set(Knobs {
+        follows: vec![(HOLDER.to_owned(), OTHER.to_owned())],
+        ..Knobs::default()
+    });
+    let r = check(pair.clone()).await?;
+    let rel = &r.body["results"][0];
+    c.check(
+        "only HOLDER follows OTHER: OTHER's list blocks against HOLDER still count (only the blocker's follow cancels them)",
+        rel["blocksActor"]["lists"] == lists() && rel["blocksActor"].get("exceptedLists").is_none(),
+        r.short(),
+    );
+
+    // The AppView fails: fail closed, partial for the pair.
+    settle().await;
+    ctx.standin.set(Knobs {
+        relationships_fail: true,
+        ..Knobs::default()
+    });
+    let r = check(pair.clone()).await?;
+    let rel = &r.body["results"][0];
+    let reasons = r.body["partialFor"]
+        .as_array()
+        .and_then(|a| a.iter().find(|p| p["did"] == OTHER))
+        .map(|p| p["reasons"].clone())
+        .unwrap_or_default();
+    c.check(
+        "the AppView answers 500: the lists count as blocks, and the pair is in partialFor with follows_unknown",
+        rel["blocksActor"]["lists"] == lists()
+            && reasons
+                .as_array()
+                .is_some_and(|a| a.iter().any(|x| x == "follows_unknown")),
+        r.short(),
+    );
+
+    // getIncomingListBlocks marks the excepted items.
+    settle().await;
+    ctx.standin.set(Knobs {
+        follows: vec![(OTHER.to_owned(), HOLDER.to_owned())],
+        ..Knobs::default()
+    });
+    let r = check(format!("getIncomingListBlocks?actor={HOLDER}")).await?;
+    let items = r.body["items"].as_array().cloned().unwrap_or_default();
+    c.check(
+        "getIncomingListBlocks: every item whose blocker follows the actor has excepted: true",
+        r.status == 200
+            && items.len() == 2
+            && items
+                .iter()
+                .all(|i| i["excepted"] == true && i["blocker"] == OTHER),
+        r.short(),
+    );
+    settle().await;
+    ctx.standin.reset();
+    let r = check(format!("getIncomingListBlocks?actor={HOLDER}")).await?;
+    let items = r.body["items"].as_array().cloned().unwrap_or_default();
+    c.check(
+        "getIncomingListBlocks without the follow: no item is excepted",
+        items.len() == 2 && items.iter().all(|i| i.get("excepted").is_none()),
+        r.short(),
+    );
+    ctx.standin.reset();
+    ctx.retire(s);
+    Ok(())
+}
+
 // ----------------------------------------------------------- 14. browser
 
 async fn check_browser(c: &mut Checks, ctx: &Ctx, cfg: &str) -> Result<(), String> {
@@ -3299,6 +3437,7 @@ async fn run(c: &mut Checks, pg: &Pg, browser: bool) -> Result<(), String> {
     check_unconfigured(c, &ctx).await?;
     check_privacy(c, &ctx).await?;
     check_selfview(c, &ctx).await?;
+    check_follow_exceptions(c, &ctx).await?;
     if browser {
         check_browser(c, &ctx, &cfg_a).await?;
     }

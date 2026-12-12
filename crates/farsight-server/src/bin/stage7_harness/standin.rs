@@ -51,6 +51,11 @@ pub struct Knobs {
     /// The directory never answers for this DID (it answers after a
     /// minute, past every deadline of the client).
     pub hang_did: Option<String>,
+    /// The AppView's follows, as (follower, followee) pairs, for
+    /// `app.bsky.graph.getRelationships`.
+    pub follows: Vec<(String, String)>,
+    /// `getRelationships` answers 500.
+    pub relationships_fail: bool,
 }
 
 /// One pushed authorization request.
@@ -89,6 +94,8 @@ struct Inner {
     client_metadata_at: Option<(String, String)>,
     /// Client metadata documents fetched, by `client_id`.
     fetched_metadata: Vec<Value>,
+    /// `getRelationships` requests answered.
+    relationship_requests: usize,
 }
 
 /// The stand-in server.
@@ -192,6 +199,7 @@ impl Standin {
             .route("/oauth/par", post(par))
             .route("/oauth/authorize", get(authorize))
             .route("/oauth/token", post(token))
+            .route("/xrpc/app.bsky.graph.getRelationships", get(relationships))
             .route("/{did}", get(did_document))
             .with_state(st.clone());
         tokio::spawn(async move {
@@ -233,6 +241,11 @@ impl Standin {
     /// Client metadata documents fetched so far.
     pub fn fetched_metadata(&self) -> Vec<Value> {
         self.lock().fetched_metadata.clone()
+    }
+
+    /// `getRelationships` requests answered so far.
+    pub fn relationship_requests(&self) -> usize {
+        self.lock().relationship_requests
     }
 
     /// Checks the DPoP proof of a POST and the nonce policy. `Err` is the
@@ -287,6 +300,43 @@ impl Standin {
 }
 
 type St = State<Arc<Standin>>;
+
+/// `app.bsky.graph.getRelationships?actor=…&others=…`, as the AppView
+/// answers it, from the knobs' follows.
+async fn relationships(
+    State(st): St,
+    axum::extract::RawQuery(q): axum::extract::RawQuery,
+) -> Response {
+    let pairs = parse_form(q.as_deref().unwrap_or(""));
+    let all: Vec<(String, String)> =
+        reqwest::Url::parse(&format!("http://x/?{}", q.as_deref().unwrap_or("")))
+            .map(|u| u.query_pairs().into_owned().collect())
+            .unwrap_or_default();
+    let mut g = st.lock();
+    g.relationship_requests += 1;
+    if g.knobs.relationships_fail {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "down").into_response();
+    }
+    let Some(actor) = pairs.get("actor").cloned() else {
+        return (StatusCode::BAD_REQUEST, "no actor").into_response();
+    };
+    let follows = |a: &str, b: &str| g.knobs.follows.iter().any(|(x, y)| x == a && y == b);
+    let rels: Vec<Value> = all
+        .iter()
+        .filter(|(k, _)| k == "others")
+        .map(|(_, o)| {
+            let mut r = json!({"$type": "app.bsky.graph.defs#relationship", "did": o});
+            if follows(&actor, o) {
+                r["following"] = json!(format!("at://{actor}/app.bsky.graph.follow/1"));
+            }
+            if follows(o, &actor) {
+                r["followedBy"] = json!(format!("at://{o}/app.bsky.graph.follow/1"));
+            }
+            r
+        })
+        .collect();
+    axum::Json(json!({"actor": actor, "relationships": rels})).into_response()
+}
 
 async fn did_document(State(st): St, Path(did): Path<String>) -> Response {
     let hang = st.lock().knobs.hang_did.as_deref() == Some(did.as_str());
