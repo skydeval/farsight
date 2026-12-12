@@ -27,6 +27,15 @@ database schema; each entry says so where it does.
   New metric `farsight_follow_checks_total{outcome}`. See
   [api.md](docs/design/api.md#follows-cancel-list-blocks).
 
+### Fixed
+
+- `serde_json` 1.0.157, for RUSTSEC-2026-0649, RUSTSEC-2026-0650 and
+  RUSTSEC-2026-0659. RUSTSEC-2026-0650 (a crafted document could get
+  past the nesting limit and overflow the stack) applied: Farsight
+  parses JSON from servers it does not control.
+- `serde`, `serde_core` and `serde_derive` 1.0.230: 1.0.229 was yanked,
+  which the dependency check refuses.
+
 ## [0.9.0] - 2026-12-05
 
 ### Changed
